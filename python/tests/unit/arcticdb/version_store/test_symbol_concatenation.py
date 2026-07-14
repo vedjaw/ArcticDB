@@ -93,6 +93,134 @@ def test_symbol_concat_type_promotion(lmdb_library, first_type, second_type, any
     assert_frame_equal(expected, received)
 
 
+# Mixed-signedness 64-bit ints have no type that represents both exactly. Concat and append deliberately
+# differ here: concat promotes a *data column* to float64, append refuses. This is the only type pair where
+# the two operations disagree - anything promotable exactly (e.g. int32+int64) behaves the same under both,
+# and anything unpromotable (e.g. string+int) raises under both.
+MIXED_SIGNEDNESS_TYPES = [("uint64", "int64"), ("int64", "uint64"), ("uint64", "int32")]
+
+
+@pytest.mark.parametrize("first_type,second_type", MIXED_SIGNEDNESS_TYPES)
+def test_symbol_concat_mixed_signedness_promotes_to_float64(lmdb_library, first_type, second_type, any_output_format):
+    # test_symbol_concat_type_promotion covers this pair as part of its 10x10 matrix, but only pins the result
+    # via the pandas expected frame. Assert the float64 promotion explicitly so the intent is visible.
+    lib = lmdb_library
+    lib._nvs._set_output_format_for_pipeline_tests(any_output_format)
+    df_0 = pd.DataFrame({"col": np.arange(2, dtype=np.dtype(first_type))})
+    df_1 = pd.DataFrame({"col": np.arange(2, dtype=np.dtype(second_type))})
+    lib.write("sym0", df_0)
+    lib.write("sym1", df_1)
+
+    received = concat(lib.read_batch(["sym0", "sym1"], lazy=True)).collect().data
+    assert received["col"].dtype == np.float64
+    assert_frame_equal(pd.concat([df_0, df_1], ignore_index=True), received)
+
+
+@pytest.mark.parametrize("first_type,second_type", MIXED_SIGNEDNESS_TYPES)
+def test_append_dynamic_schema_mixed_signedness_raises(lmdb_library_factory, first_type, second_type):
+    # The append half of the asymmetry above. Several test modules skip this combination outright
+    # (test_arrow_read.py, test_compact_data.py, test_append_compact_data.py) with comments saying uint64
+    # cannot be combined with signed ints, but nothing asserted it, so nothing pinned it.
+    lib = lmdb_library_factory(LibraryOptions(dynamic_schema=True))
+    index = pd.date_range("2025-01-01", periods=2)
+    lib.write("sym", pd.DataFrame({"col": np.arange(2, dtype=np.dtype(first_type))}, index=index))
+    to_append = pd.DataFrame(
+        {"col": np.arange(2, dtype=np.dtype(second_type))}, index=pd.date_range("2025-01-03", periods=2)
+    )
+    with pytest.raises(SchemaException):
+        lib.append("sym", to_append)
+
+
+@pytest.mark.parametrize("first_type,second_type", MIXED_SIGNEDNESS_TYPES)
+@pytest.mark.xfail(
+    strict=True,
+    reason="A Series' value column counts towards required_fields_count, so it is combined with the strict "
+    "has_valid_common_type used for index-like fields rather than the permissive promotable_type used for data "
+    "columns. Concatenating Series therefore raises on mixed signedness where the equivalent DataFrame concat "
+    "promotes to float64, and where pandas gives float64. Monday: TODO",
+)
+def test_symbol_concat_series_mixed_signedness_promotes_to_float64(lmdb_library, first_type, second_type):
+    lib = lmdb_library
+    series_0 = pd.Series(
+        np.arange(2, dtype=np.dtype(first_type)), index=pd.date_range("2025-01-01", periods=2), name="v"
+    )
+    series_1 = pd.Series(
+        np.arange(2, dtype=np.dtype(second_type)), index=pd.date_range("2025-01-03", periods=2), name="v"
+    )
+    lib.write("sym0", series_0)
+    lib.write("sym1", series_1)
+
+    received = concat(lib.read_batch(["sym0", "sym1"], lazy=True)).collect().data
+    assert received.dtype == np.float64
+    assert_series_equal(pd.concat([series_0, series_1]), received)
+
+
+@pytest.mark.parametrize(
+    "first_type,second_type,expected_type",
+    [
+        ("int32", "int64", np.int64),
+        ("int32", "float64", np.float64),
+        # No exact common type. Unlike a data column this is not promoted to float64, because multiindex
+        # levels are index-like fields must preserve precise equality
+        ("uint64", "int64", None),
+    ],
+)
+@pytest.mark.parametrize("operation", ["append", "concat"])
+def test_multiindex_level_type_promotion(lmdb_library_factory, first_type, second_type, expected_type, operation):
+    lib = lmdb_library_factory(LibraryOptions(dynamic_schema=True))
+
+    def frame(level_type, level_values, dates):
+        index = pd.MultiIndex.from_arrays(
+            [dates, np.array(level_values, dtype=np.dtype(level_type))], names=["dt", "lvl"]
+        )
+        return pd.DataFrame({"col": np.arange(2, dtype=np.float64)}, index=index)
+
+    df_0 = frame(first_type, [1, 2], pd.date_range("2025-01-01", periods=2))
+    df_1 = frame(second_type, [3, 4], pd.date_range("2025-01-03", periods=2))
+
+    if operation == "append":
+        lib.write("sym", df_0)
+        if expected_type is None:
+            with pytest.raises(SchemaException):
+                lib.append("sym", df_1)
+            return
+        lib.append("sym", df_1)
+        received = lib.read("sym").data
+    else:
+        lib.write("sym0", df_0)
+        lib.write("sym1", df_1)
+        if expected_type is None:
+            with pytest.raises(SchemaException):
+                concat(lib.read_batch(["sym0", "sym1"], lazy=True)).collect()
+            return
+        received = concat(lib.read_batch(["sym0", "sym1"], lazy=True)).collect().data
+
+    assert received.index.get_level_values("lvl").dtype == expected_type
+
+
+@pytest.mark.parametrize("join", ["inner", "outer"])
+def test_symbol_concat_incompatible_types_on_columns_not_in_output(lmdb_library, join):
+    # Every pair of symbols has one column whose types cannot be combined, but no such column is present in
+    # all three symbols, so an inner join drops them all and only "common" survives. Inner join must
+    # therefore defer the type check until it knows which columns reach the output rather than raising on the
+    # first incompatible pair it sees. An outer join keeps the offending columns and so must raise.
+    lib = lmdb_library
+    strings = ["hello", "goodbye"]
+    ints = np.arange(2, dtype=np.int64)
+    floats = np.arange(2, dtype=np.float64)
+    lib.write("sym0", pd.DataFrame({"common": floats, "a": strings, "b": ints}))
+    lib.write("sym1", pd.DataFrame({"common": floats, "a": ints, "c": strings}))
+    lib.write("sym2", pd.DataFrame({"common": floats, "b": strings, "c": ints}))
+
+    if join == "inner":
+        received = concat(lib.read_batch(["sym0", "sym1", "sym2"], lazy=True), join).collect().data
+        assert list(received.columns) == ["common"]
+        assert len(received) == 6
+    else:
+        with pytest.raises(SchemaException):
+            concat(lib.read_batch(["sym0", "sym1", "sym2"], lazy=True), join).collect()
+
+
 @pytest.mark.parametrize(
     "index",
     [
@@ -562,6 +690,55 @@ def test_symbol_concat_querybuilder_syntax(lmdb_library, any_output_format):
         pd.concat([df_0, df_1[1:], df_2[:4]]).resample("2000ns").agg({"col1": "sum", "col2": "mean", "col3": "min"})
     )
     assert_frame_equal(expected, received)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.int64,
+        pytest.param(
+            np.float64,
+            marks=pytest.mark.xfail(
+                reason="default_values not preserved with concat (Monday ref: 12529266849)",
+                strict=True,
+            ),
+        ),
+    ],
+)
+def test_concat_groupby_sum_matches_append_groupby_sum(lmdb_library_factory, dtype, any_output_format):
+    # Three routes that should combine two symbols and sum a column per group must agree:
+    #   A) concat the symbols, then groupby-sum;
+    #   B) write+append every row into one symbol, then read with a groupby-sum query;
+    #   C) groupby-sum each symbol, then concat the results. (same output as A because groups are distinct between symbols)
+    lib = lmdb_library_factory(LibraryOptions(dynamic_schema=True))
+    lib._nvs._set_output_format_for_pipeline_tests(any_output_format)
+    agg = {"agg_column": "sum"}
+    df_0 = pd.DataFrame({"grouping": ["a", "b"], "agg_column": np.array([10, 20], dtype=dtype)})
+    df_1_write = pd.DataFrame({"grouping": ["c"], "agg_column": np.array([30], dtype=dtype)})
+    df_1_append = pd.DataFrame({"grouping": ["d"]})  # missing agg_column; backfilled on append
+
+    lib.write("sym0", df_0)
+    lib.write("sym1", df_1_write)
+    lib.append("sym1", df_1_append)
+
+    # Route A: concat then aggregate.
+    concat_then_agg = (
+        concat(lib.read_batch(["sym0", "sym1"], lazy=True), join="outer").groupby("grouping").agg(agg).collect().data
+    )
+
+    # Route B: single symbol built from the same rows, aggregated on read.
+    lib.write("sym_combined", df_0)
+    lib.append("sym_combined", df_1_write)
+    lib.append("sym_combined", df_1_append)
+    append_then_agg = lib.read("sym_combined", query_builder=QueryBuilder().groupby("grouping").agg(agg)).data
+
+    # Route C: aggregate each symbol then concat.
+    agg_0 = lib.read("sym0", lazy=True).groupby("grouping").agg(agg)
+    agg_1 = lib.read("sym1", lazy=True).groupby("grouping").agg(agg)
+    agg_then_concat = concat([agg_0, agg_1], join="outer").collect().data
+
+    assert_frame_equal(concat_then_agg.sort_index(), append_then_agg.sort_index())
+    assert_frame_equal(concat_then_agg.sort_index(), agg_then_concat.sort_index())
 
 
 @pytest.mark.parametrize("index_name_0", [None, "ts1", "ts2"])
