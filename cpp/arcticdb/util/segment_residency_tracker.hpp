@@ -33,6 +33,8 @@ class SegmentResidencyTracker {
     void on_segment_resident() {
         if (!enabled_.load(std::memory_order_relaxed))
             return;
+        // high_water_ = max(high_water_, now), handling concurrent on_segment_resident calls
+        // FUTURE C++26 - replace with std::atomic::fetch_max
         const auto now = live_.fetch_add(1, std::memory_order_relaxed) + 1;
         auto prev = high_water_.load(std::memory_order_relaxed);
         while (now > prev && !high_water_.compare_exchange_weak(prev, now, std::memory_order_relaxed)) {

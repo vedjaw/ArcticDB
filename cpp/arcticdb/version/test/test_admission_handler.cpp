@@ -9,6 +9,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <memory>
+#include <stdexcept>
+#include <utility>
 
 #include <arcticdb/version/version_store_api.hpp>
 #include <arcticdb/version/version_core.hpp>
@@ -20,6 +24,7 @@
 #include <arcticdb/pipeline/slicing.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/util/segment_residency_tracker.hpp>
+#include <arcticdb/column_store/memory_segment_impl.hpp>
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
@@ -68,6 +73,48 @@ int64_t high_water_for_create_column_stats(
     return util::SegmentResidencyTracker::instance().high_water();
 }
 } // namespace
+
+TEST(SegmentResidencyTracking, HighWaterIsPeakNotTotal) {
+    ResidencyGuard residency_guard;
+    auto& tracker = util::SegmentResidencyTracker::instance();
+    tracker.on_segment_resident();
+    tracker.on_segment_resident();
+    tracker.on_segment_released();
+    tracker.on_segment_resident();
+    tracker.on_segment_released();
+    tracker.on_segment_resident();
+    EXPECT_EQ(tracker.high_water(), 2);
+}
+
+TEST(SegmentResidencyTracking, SelfMoveAssignmentKeepsSegmentCounted) {
+    ResidencyGuard residency_guard;
+    {
+        SegmentInMemoryImpl segment{};
+        segment.mark_from_disk();
+        // -Wpragmas first because GCC before 13 does not know -Wself-move and -Werror is on
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpragmas"
+#pragma GCC diagnostic ignored "-Wself-move"
+        segment = std::move(segment);
+#pragma GCC diagnostic pop
+    }
+    SegmentInMemoryImpl later{};
+    later.mark_from_disk();
+    EXPECT_EQ(util::SegmentResidencyTracker::instance().high_water(), 1);
+}
+
+TEST(SegmentResidencyTracking, MarkedWhileDisabledIsNotReleased) {
+    util::SegmentResidencyTracker::instance().set_enabled(false);
+    auto marked_while_disabled = std::make_unique<SegmentInMemoryImpl>();
+    marked_while_disabled->mark_from_disk();
+
+    ResidencyGuard residency_guard;
+    marked_while_disabled.reset();
+
+    SegmentInMemoryImpl resident{};
+    resident.mark_from_disk();
+    EXPECT_EQ(util::SegmentResidencyTracker::instance().high_water(), 1);
+}
 
 struct ColumnStatsStoreTest : TestStore {
   protected:
@@ -306,6 +353,124 @@ TEST(ProcessingUnitAdmissionHandlerTest, OverlappingUnitsAdvanceWithCeilingOne) 
     EXPECT_EQ(fire_count.at(0).load(), 1);
     EXPECT_EQ(fire_count.at(1).load(), 1);
     EXPECT_EQ(fire_count.at(2).load(), 1);
+}
+
+TEST(ProcessingUnitAdmissionHandlerTest, AdvancesWithReadWindowOfOne) {
+    using namespace arcticdb::pipelines;
+    TinyThreadPool tiny_pool;
+
+    const size_t num_units = 3;
+    const size_t unit_size = 2;
+    const size_t num_segments = num_units * unit_size;
+
+    std::vector<RangesAndKey> ranges;
+    std::vector<std::vector<size_t>> units;
+    for (size_t u = 0; u < num_units; ++u) {
+        std::vector<size_t> unit;
+        for (size_t c = 0; c < unit_size; ++c) {
+            const size_t idx = ranges.size();
+            ranges.emplace_back(RowRange{idx, idx + 1}, ColRange{0, 1}, entity::AtomKey{});
+            unit.push_back(idx);
+        }
+        units.push_back(std::move(unit));
+    }
+
+    std::vector<std::atomic<int>> fire_count(num_segments);
+    for (auto& count : fire_count) {
+        count.store(0);
+    }
+
+    version_store::SegmentReader reader = [&fire_count](RangesAndKey&& rk) {
+        const auto idx = rk.row_range().first;
+        return folly::via(&async::io_executor(), [&fire_count, idx, rk = std::move(rk)]() mutable {
+            fire_count[idx].fetch_add(1, std::memory_order_relaxed);
+            return SegmentAndSlice(std::move(rk), SegmentInMemory{});
+        });
+    };
+
+    auto admission = std::make_shared<version_store::ProcessingUnitAdmissionHandler>(
+            std::move(reader),
+            std::move(ranges),
+            std::vector<std::vector<size_t>>(units),
+            /*max_processing_units_in_flight=*/1,
+            /*read_window=*/1
+    );
+
+    auto segment_futures = admission->futures();
+    std::vector<folly::Future<folly::Unit>> unit_futures;
+    for (const auto& unit : units) {
+        std::vector<folly::Future<SegmentAndSlice>> local;
+        for (auto i : unit) {
+            local.emplace_back(std::move(segment_futures.at(i)));
+        }
+        unit_futures.emplace_back(folly::collect(local)
+                                          .via(&async::cpu_executor())
+                                          .thenValue([](auto&&) { return folly::Unit{}; })
+                                          .ensure([admission]() { admission->on_processing_unit_complete(); }));
+    }
+
+    auto all_done = folly::collect(unit_futures).via(&async::io_executor());
+    admission->admit_initial_processing_units();
+    std::move(all_done).get(std::chrono::seconds(30));
+
+    for (size_t i = 0; i < num_segments; ++i) {
+        EXPECT_EQ(fire_count.at(i).load(), 1) << "segment " << i;
+    }
+}
+
+// A reader that throws synchronously rather than returning a failed future must still free its window slot and complete
+// its promise. Otherwise the slot is charged forever and nothing ever satisfies the collect for that segment, so with a
+// window of 1 the whole pipeline stops. Unit 1 completing is the proof that the window recovered, because with a
+// ceiling of 1 it is only admitted once unit 0 has finished.
+TEST(ProcessingUnitAdmissionHandlerTest, SynchronousReadThrowDoesNotHang) {
+    using namespace arcticdb::pipelines;
+    TinyThreadPool tiny_pool;
+
+    const std::vector<std::vector<size_t>> units{{0, 1}, {2, 3}};
+    const size_t num_segments = 4;
+    const size_t throwing_segment = 1; // the second segment of unit 0
+
+    std::vector<RangesAndKey> ranges;
+    for (size_t i = 0; i < num_segments; ++i) {
+        ranges.emplace_back(RowRange{i, i + 1}, ColRange{0, 1}, entity::AtomKey{});
+    }
+
+    version_store::SegmentReader reader = [throwing_segment](RangesAndKey&& rk) -> folly::Future<SegmentAndSlice> {
+        if (rk.row_range().first == throwing_segment) {
+            throw std::runtime_error("synchronous read failure");
+        }
+        return folly::via(&async::io_executor(), [rk = std::move(rk)]() mutable {
+            return SegmentAndSlice(std::move(rk), SegmentInMemory{});
+        });
+    };
+
+    auto admission = std::make_shared<version_store::ProcessingUnitAdmissionHandler>(
+            std::move(reader),
+            std::move(ranges),
+            std::vector<std::vector<size_t>>(units),
+            /*max_processing_units_in_flight=*/1,
+            /*read_window=*/1
+    );
+
+    auto segment_futures = admission->futures();
+    std::vector<folly::Future<folly::Unit>> unit_futures;
+    for (const auto& unit : units) {
+        std::vector<folly::Future<SegmentAndSlice>> local;
+        for (auto i : unit) {
+            local.emplace_back(std::move(segment_futures.at(i)));
+        }
+        unit_futures.emplace_back(folly::collect(local)
+                                          .via(&async::cpu_executor())
+                                          .thenValue([](auto&&) { return folly::Unit{}; })
+                                          .ensure([admission]() { admission->on_processing_unit_complete(); }));
+    }
+
+    auto all_done = folly::collectAll(unit_futures).via(&async::io_executor());
+    admission->admit_initial_processing_units();
+    auto results = std::move(all_done).get(std::chrono::seconds(30));
+
+    EXPECT_TRUE(results.at(0).hasException());
+    EXPECT_TRUE(results.at(1).hasValue());
 }
 
 // Static schema with column_group_size changed between the initial write and a later append, so the appended row slices

@@ -9,9 +9,11 @@
 #pragma once
 
 #include <arcticdb/pipeline/frame_slice.hpp>
+#include <folly/ExceptionWrapper.h>
 #include <folly/futures/Future.h>
 #include <folly/futures/Promise.h>
 #include <atomic>
+#include <exception>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -109,7 +111,18 @@ class ProcessingUnitAdmissionHandler : public std::enable_shared_from_this<Proce
             }
         }
         for (const auto i : to_launch) {
-            dispatch_read(i);
+            // A reader that throws instead of returning a failed future would otherwise leave the window slot used
+            // and the promise unfulfilled, hanging every consumer of this segment. Catch everything, since losing a
+            // promise here cannot be recovered from.
+            try {
+                dispatch_read(i);
+            } catch (...) {
+                {
+                    std::lock_guard lock{window_mutex_};
+                    --active_reads_;
+                }
+                promises_->at(i).setException(folly::exception_wrapper{std::current_exception()});
+            }
         }
     }
 

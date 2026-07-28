@@ -346,8 +346,12 @@ SegmentInMemoryImpl::~SegmentInMemoryImpl() {
 }
 
 void SegmentInMemoryImpl::mark_from_disk() {
-    from_disk_.value_ = true;
-    util::SegmentResidencyTracker::instance().on_segment_resident();
+    // Only set the flag while tracking, so the destructor cannot release a segment that was never counted
+    auto& residency_tracker = util::SegmentResidencyTracker::instance();
+    if (residency_tracker.enabled()) {
+        from_disk_.value_ = true;
+        residency_tracker.on_segment_resident();
+    }
 }
 
 // Append any columns that exist both in this segment and in the 'other' segment onto the
