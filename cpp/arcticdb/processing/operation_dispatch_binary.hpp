@@ -128,8 +128,8 @@ VariantData binary_membership(const ColumnWithStrings& column_with_strings, Valu
                         user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                                 "Binary membership '{}' not implemented for bools", func
                         );
-                    } else if constexpr (is_numeric_type(col_type_info::data_type) &&
-                                         is_numeric_type(val_set_type_info::data_type)) {
+                    } else if constexpr (is_numeric_or_time_type(col_type_info::data_type) &&
+                                         is_numeric_or_time_type(val_set_type_info::data_type)) {
                         using WideType = typename binary_operation_promoted_type<
                                 typename col_type_info::RawType,
                                 typename val_set_type_info::RawType,
@@ -234,8 +234,8 @@ VariantData binary_comparator(const ColumnWithStrings& left, const ColumnWithStr
                             );
                         }
                 );
-            } else if constexpr ((is_numeric_type(left_type_info::data_type) &&
-                                  is_numeric_type(right_type_info::data_type)) ||
+            } else if constexpr ((is_numeric_or_time_type(left_type_info::data_type) &&
+                                  is_numeric_or_time_type(right_type_info::data_type)) ||
                                  (is_bool_type(left_type_info::data_type) && is_bool_type(right_type_info::data_type)
                                  )) {
                 using comp = typename arcticdb::
@@ -326,8 +326,8 @@ VariantData binary_comparator(const ColumnWithStrings& column_with_strings, cons
                                     }
                                 }
                         );
-                    } else if constexpr ((is_numeric_type(col_type_info::data_type) &&
-                                          is_numeric_type(val_type_info::data_type)) ||
+                    } else if constexpr ((is_numeric_or_time_type(col_type_info::data_type) &&
+                                          is_numeric_or_time_type(val_type_info::data_type)) ||
                                          (is_bool_type(col_type_info::data_type) &&
                                           is_bool_type(val_type_info::data_type))) {
                         using ColType = typename col_type_info::RawType;
@@ -490,7 +490,8 @@ VariantData binary_operator(const Value& left, const Value& right, Func&& func) 
         using left_type_info = ScalarTypeInfo<decltype(left_tag)>;
         details::visit_type(right.data_type(), [&](auto right_tag) {
             using right_type_info = ScalarTypeInfo<decltype(right_tag)>;
-            if constexpr (!is_numeric_type(left_type_info::data_type) || !is_numeric_type(right_type_info::data_type)) {
+            if constexpr (!is_numeric_or_time_type(left_type_info::data_type) ||
+                          !is_numeric_or_time_type(right_type_info::data_type)) {
                 user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                         "Non-numeric type provided to binary operation: {}",
                         binary_operation_with_types_to_string(
@@ -527,7 +528,8 @@ VariantData binary_operator(const ColumnWithStrings& left, const ColumnWithStrin
         using left_type_info = ScalarTypeInfo<decltype(left_tag)>;
         details::visit_type(right.column_->type().data_type(), [&](auto right_tag) {
             using right_type_info = ScalarTypeInfo<decltype(right_tag)>;
-            if constexpr (!is_numeric_type(left_type_info::data_type) || !is_numeric_type(right_type_info::data_type)) {
+            if constexpr (!is_numeric_or_time_type(left_type_info::data_type) ||
+                          !is_numeric_or_time_type(right_type_info::data_type)) {
                 user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                         "Non-numeric column provided to binary operation: {}",
                         binary_operation_with_types_to_string(
@@ -571,7 +573,8 @@ VariantData binary_operator(const ColumnWithStrings& col, const Value& val, Func
         using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
         details::visit_type(val.data_type(), [&](auto val_tag) {
             using val_type_info = ScalarTypeInfo<decltype(val_tag)>;
-            if constexpr (!is_numeric_type(col_type_info::data_type) || !is_numeric_type(val_type_info::data_type)) {
+            if constexpr (!is_numeric_or_time_type(col_type_info::data_type) ||
+                          !is_numeric_or_time_type(val_type_info::data_type)) {
                 std::string error_message;
                 user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                         "Non-numeric type provided to binary operation: {}",

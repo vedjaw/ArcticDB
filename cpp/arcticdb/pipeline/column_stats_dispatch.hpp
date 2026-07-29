@@ -148,10 +148,10 @@ StatsComparison stats_comparator(const ColumnStatsValues& stats_lhs, const Value
 
             // Monday: 8065794446 we should disallow comparing time types to non-time numeric types
             // This is also wrong downstream in the rest of the processing pipeline
-            constexpr bool stats_supported = is_numeric_type(StatsTag::data_type) ||
+            constexpr bool stats_supported = is_numeric_or_time_type(StatsTag::data_type) ||
                                              is_time_type(StatsTag::data_type) || is_bool_type(StatsTag::data_type);
-            constexpr bool val_supported = is_numeric_type(ValTag::data_type) || is_time_type(ValTag::data_type) ||
-                                           is_bool_type(ValTag::data_type);
+            constexpr bool val_supported = is_numeric_or_time_type(ValTag::data_type) ||
+                                           is_time_type(ValTag::data_type) || is_bool_type(ValTag::data_type);
             // Mixed bool/non-bool comparisons are rejected at runtime by check_no_mixed_bool_comparison.
             // MSVC C4804 treats `numeric > bool` as an error.
             constexpr bool bool_compatible = is_bool_type(StatsTag::data_type) == is_bool_type(ValTag::data_type);
@@ -197,8 +197,8 @@ StatsComparison stats_comparator(const ColumnStatsValues& stats_lhs, const Colum
         return details::visit_type(stats_rhs.min->data_type(), [&](auto rhs_tag) -> StatsComparison {
             using RhsTag = std::remove_reference_t<decltype(rhs_tag)>;
 
-            if constexpr ((is_numeric_type(LhsTag::data_type) || is_time_type(LhsTag::data_type)) &&
-                          (is_numeric_type(RhsTag::data_type) || is_time_type(RhsTag::data_type))) {
+            if constexpr ((is_numeric_or_time_type(LhsTag::data_type) || is_time_type(LhsTag::data_type)) &&
+                          (is_numeric_or_time_type(RhsTag::data_type) || is_time_type(RhsTag::data_type))) {
                 using LhsRawType = LhsTag::raw_type;
                 using RhsRawType = RhsTag::raw_type;
                 using comp = Comparable<LhsRawType, RhsRawType>;

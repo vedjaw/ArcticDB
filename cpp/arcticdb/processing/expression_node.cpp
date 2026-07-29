@@ -271,7 +271,7 @@ std::variant<BitSetTag, DataType> ExpressionNode::compute(
             );
             details::visit_type(std::get<DataType>(left_type), [operation_type_, &res](auto tag) {
                 using type_info = ScalarTypeInfo<decltype(tag)>;
-                if constexpr (is_numeric_type(type_info::data_type)) {
+                if constexpr (is_numeric_or_time_type(type_info::data_type)) {
                     if (operation_type_ == OperationType::ABS) {
                         using TargetType = typename unary_operation_promoted_type<
                                 typename type_info::RawType,
@@ -339,8 +339,8 @@ std::variant<BitSetTag, DataType> ExpressionNode::compute(
                 using left_type_info = ScalarTypeInfo<decltype(left_tag)>;
                 details::visit_type(std::get<DataType>(right_type), [operation_type_, &res](auto right_tag) {
                     using right_type_info = ScalarTypeInfo<decltype(right_tag)>;
-                    if constexpr (is_numeric_type(left_type_info::data_type) &&
-                                  is_numeric_type(right_type_info::data_type)) {
+                    if constexpr (is_numeric_or_time_type(left_type_info::data_type) &&
+                                  is_numeric_or_time_type(right_type_info::data_type)) {
                         switch (operation_type_) {
                         case OperationType::ADD: {
                             using TargetType = typename binary_operation_promoted_type<
@@ -426,8 +426,8 @@ std::variant<BitSetTag, DataType> ExpressionNode::compute(
                     operation_type_
             );
             user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
-                    (is_numeric_type(std::get<DataType>(left_type)) && is_numeric_type(std::get<DataType>(right_type))
-                    ) ||
+                    (is_numeric_or_time_type(std::get<DataType>(left_type)) &&
+                     is_numeric_or_time_type(std::get<DataType>(right_type))) ||
                             (is_bool_type(std::get<DataType>(left_type)) && is_bool_type(std::get<DataType>(right_type))
                             ) ||
                             (is_sequence_type(std::get<DataType>(left_type)) &&
@@ -484,8 +484,8 @@ std::variant<BitSetTag, DataType> ExpressionNode::compute(
                 user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
                         (is_sequence_type(std::get<DataType>(left_type)) &&
                          is_sequence_type(std::get<DataType>(right_type))) ||
-                                (is_numeric_type(std::get<DataType>(left_type)) &&
-                                 is_numeric_type(std::get<DataType>(right_type))),
+                                (is_numeric_or_time_type(std::get<DataType>(left_type)) &&
+                                 is_numeric_or_time_type(std::get<DataType>(right_type))),
                         "Unexpected data types {} {} input to {}",
                         std::get<DataType>(left_type),
                         std::get<DataType>(right_type),
@@ -555,8 +555,8 @@ std::variant<BitSetTag, DataType> ExpressionNode::compute(
                                     operation_type_
                             );
                         }
-                    } else if constexpr (is_numeric_type(left_type_info::data_type) &&
-                                         is_numeric_type(right_type_info::data_type)) {
+                    } else if constexpr (is_numeric_or_time_type(left_type_info::data_type) &&
+                                         is_numeric_or_time_type(right_type_info::data_type)) {
                         using TargetType = typename ternary_operation_promoted_type<
                                 typename left_type_info::RawType,
                                 typename right_type_info::RawType>::type;

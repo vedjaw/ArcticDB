@@ -122,7 +122,7 @@ constexpr bool is_sequence_type(ValueType v) {
 
 constexpr bool is_time_type(ValueType v) { return uint8_t(v) == uint8_t(ValueType::NANOSECONDS_UTC); }
 
-constexpr bool is_numeric_type(ValueType v) {
+constexpr bool is_numeric_or_time_type(ValueType v) {
     return is_time_type(v) || (uint8_t(v) >= uint8_t(ValueType::UINT) && uint8_t(v) <= uint8_t(ValueType::FLOAT));
 }
 
@@ -247,7 +247,7 @@ constexpr size_t get_type_size(DataType dt) noexcept {
 
 constexpr bool is_sequence_type(DataType v) { return is_sequence_type(slice_value_type(v)); }
 
-constexpr bool is_numeric_type(DataType v) { return is_numeric_type(slice_value_type(v)); }
+constexpr bool is_numeric_or_time_type(DataType v) { return is_numeric_or_time_type(slice_value_type(v)); }
 
 constexpr bool is_bool_type(DataType dt) { return slice_value_type(dt) == ValueType::BOOL; }
 
@@ -461,7 +461,7 @@ constexpr bool must_contain_data(TypeDescriptor td) {
 /// @important Be sure to match this with the type handler registry in:
 /// cpp/arcticdb/python/python_module.cpp#register_type_handlers
 constexpr bool is_array_type(TypeDescriptor td) {
-    return (is_numeric_type(td.data_type()) || is_bool_type(td.data_type()) || is_empty_type(td.data_type())) &&
+    return (is_numeric_or_time_type(td.data_type()) || is_bool_type(td.data_type()) || is_empty_type(td.data_type())) &&
            (td.dimension() == Dimension::Dim1);
 }
 

@@ -166,8 +166,8 @@ VariantData ternary_operator(
                             right.column_name_
                     );
                 }
-            } else if constexpr ((is_numeric_type(left_type_info::data_type) &&
-                                  is_numeric_type(right_type_info::data_type)) ||
+            } else if constexpr ((is_numeric_or_time_type(left_type_info::data_type) &&
+                                  is_numeric_or_time_type(right_type_info::data_type)) ||
                                  (is_bool_type(left_type_info::data_type) && is_bool_type(right_type_info::data_type)
                                  )) {
                 using TargetType = typename ternary_operation_promoted_type<
@@ -261,8 +261,8 @@ VariantData ternary_operator(const util::BitSet& condition, const ColumnWithStri
                             "Ternary operator does not support fixed width string columns '{}'", col.column_name_
                     );
                 }
-            } else if constexpr ((is_numeric_type(col_type_info::data_type) && is_numeric_type(val_type_info::data_type)
-                                 ) ||
+            } else if constexpr ((is_numeric_or_time_type(col_type_info::data_type) &&
+                                  is_numeric_or_time_type(val_type_info::data_type)) ||
                                  (is_bool_type(col_type_info::data_type) && is_bool_type(val_type_info::data_type))) {
                 using TargetType = typename ternary_operation_promoted_type<
                         typename col_type_info::RawType,
@@ -319,8 +319,8 @@ VariantData ternary_operator(const util::BitSet& condition, const ColumnWithStri
 
     details::visit_type(col.column_->type().data_type(), [&](auto col_tag) {
         using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
-        if constexpr (is_dynamic_string_type(col_type_info::data_type) || is_numeric_type(col_type_info::data_type) ||
-                      is_bool_type(col_type_info::data_type)) {
+        if constexpr (is_dynamic_string_type(col_type_info::data_type) ||
+                      is_numeric_or_time_type(col_type_info::data_type) || is_bool_type(col_type_info::data_type)) {
             if constexpr (is_dynamic_string_type(col_type_info::data_type)) {
                 // We do not need to construct a new string pool, as all the strings in the output column come from the
                 // input column
@@ -389,8 +389,8 @@ VariantData ternary_operator(const util::BitSet& condition, const Value& left, c
                             "Unexpected fixed-width string value in ternary operator"
                     );
                 }
-            } else if constexpr ((is_numeric_type(left_type_info::data_type) &&
-                                  is_numeric_type(right_type_info::data_type)) ||
+            } else if constexpr ((is_numeric_or_time_type(left_type_info::data_type) &&
+                                  is_numeric_or_time_type(right_type_info::data_type)) ||
                                  (is_bool_type(left_type_info::data_type) && is_bool_type(right_type_info::data_type)
                                  )) {
                 using TargetType = typename ternary_operation_promoted_type<
@@ -443,7 +443,8 @@ VariantData ternary_operator(const util::BitSet& condition, const Value& val, Em
             ternary_transform<typename val_type_info::TDT, arguments_reversed>(
                     condition, offset_string.offset(), EmptyResult{}, *output_column
             );
-        } else if constexpr (is_numeric_type(val_type_info::data_type) || is_bool_type(val_type_info::data_type)) {
+        } else if constexpr (is_numeric_or_time_type(val_type_info::data_type) ||
+                             is_bool_type(val_type_info::data_type)) {
             using TargetType = val_type_info::RawType;
             output_column = std::make_unique<Column>(val.descriptor(), Sparsity::PERMITTED);
             auto value = static_cast<TargetType>(val.get<typename val_type_info::RawType>());
