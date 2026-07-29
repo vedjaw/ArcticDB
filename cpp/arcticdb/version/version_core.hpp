@@ -117,8 +117,6 @@ folly::Future<std::vector<EntityId>> schedule_clause_processing(
         std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses
 );
 
-size_t segment_read_window();
-
 FrameAndDescriptor read_index_impl(const std::shared_ptr<Store>& store, const VersionedItem& version);
 
 std::variant<VersionedItem, CompactionError> compact_incomplete_impl(

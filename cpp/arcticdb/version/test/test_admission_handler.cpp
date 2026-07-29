@@ -26,6 +26,7 @@
 #include <arcticdb/util/segment_residency_tracker.hpp>
 #include <arcticdb/column_store/memory_segment_impl.hpp>
 #include <arcticdb/util/configs_map.hpp>
+#include <arcticdb/util/error_code.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
@@ -604,21 +605,18 @@ struct ScopedThreadCounts {
 };
 } // namespace
 
-// Many column slices in each processing unit make the IO read-ahead term go to 1. The 2*cpu_thread_count floor must
-// keep the default from starving the CPU pool.
-TEST(MaxResidentProcessingUnits, CpuFloorAppliesForWideUnits) {
+TEST(MaxResidentProcessingUnits, FloorsAtCpuThreadCountForWideUnits) {
     ScopedThreadCounts threads{/*cpu=*/4, /*io=*/2};
     const std::vector<std::vector<size_t>> wide_units{{0, 1, 2, 3, 4, 5, 6, 7}}; // max_unit_size = 8
-    // io_read_ahead = ceil(4*2 / 8) = 1; cpu floor = 2*4 = 8
-    EXPECT_EQ(version_store::max_resident_processing_units(wide_units), 8u);
+    // read_window = 2*2 = 4; ceil(4 / 8) = 1, floored to cpu_thread_count = 4
+    EXPECT_EQ(version_store::max_resident_processing_units(wide_units), 4u);
 }
 
-// Narrow units keep the IO read-ahead term large, so it wins over the cpu floor.
-TEST(MaxResidentProcessingUnits, IoReadAheadDominatesForNarrowUnits) {
+TEST(MaxResidentProcessingUnits, DefaultsToReadWindowForNarrowUnits) {
     ScopedThreadCounts threads{/*cpu=*/2, /*io=*/8};
     const std::vector<std::vector<size_t>> narrow_units{{0}, {1}, {2}}; // max_unit_size = 1
-    // io_read_ahead = ceil(4*8 / 1) = 32; cpu floor = 2*2 = 4
-    EXPECT_EQ(version_store::max_resident_processing_units(narrow_units), 32u);
+    // read_window = 2*8 = 16; ceil(16 / 1) = 16, cpu_thread_count = 2 does not bind
+    EXPECT_EQ(version_store::max_resident_processing_units(narrow_units), 16u);
 }
 
 // An explicit config override takes precedence over the default.
@@ -638,22 +636,38 @@ TEST(MaxResidentProcessingUnits, ZeroAdmitsAllUnits) {
     EXPECT_EQ(version_store::max_resident_processing_units(units), units.size());
 }
 
+// A negative value is neither a valid budget nor the 0 kill switch, so it is rejected rather than silently floored.
+TEST(MaxResidentProcessingUnits, NegativeConfigThrows) {
+    ScopedThreadCounts threads{/*cpu=*/4, /*io=*/8};
+    ScopedConfig override_guard{"VersionStore.NumProcessingUnitsLive", -1};
+    const std::vector<std::vector<size_t>> units{{0, 1}, {2, 3}};
+    EXPECT_THROW(version_store::max_resident_processing_units(units), UserInputException);
+}
+
 // The read window defaults to 2*io_thread_count, matching the old folly::window(2*io) read path.
 TEST(SegmentReadWindow, DefaultsToTwiceIoThreads) {
     ScopedThreadCounts threads{/*cpu=*/4, /*io=*/8};
     EXPECT_EQ(version_store::segment_read_window(), 16u);
 }
 
-// An explicit config override takes precedence, and the window never drops below 1.
-TEST(SegmentReadWindow, ConfigOverrideAndFloor) {
+// An explicit config override takes precedence.
+TEST(SegmentReadWindow, ConfigOverrideTakesPrecedence) {
+    ScopedThreadCounts threads{/*cpu=*/4, /*io=*/8};
+    ScopedConfig override_guard{"VersionStore.SegmentReadWindow", 5};
+    EXPECT_EQ(version_store::segment_read_window(), 5u);
+}
+
+// Zero and negative values are rejected rather than silently floored to 1, since unlike NumProcessingUnitsLive there
+// is no kill-switch meaning for 0 here.
+TEST(SegmentReadWindow, NonPositiveConfigThrows) {
     ScopedThreadCounts threads{/*cpu=*/4, /*io=*/8};
     {
-        ScopedConfig override_guard{"VersionStore.SegmentReadWindow", 5};
-        EXPECT_EQ(version_store::segment_read_window(), 5u);
+        ScopedConfig override_guard{"VersionStore.SegmentReadWindow", 0};
+        EXPECT_THROW(version_store::segment_read_window(), UserInputException);
     }
     {
-        ScopedConfig override_guard{"VersionStore.SegmentReadWindow", 0};
-        EXPECT_EQ(version_store::segment_read_window(), 1u);
+        ScopedConfig override_guard{"VersionStore.SegmentReadWindow", -1};
+        EXPECT_THROW(version_store::segment_read_window(), UserInputException);
     }
 }
 

@@ -151,6 +151,9 @@ class ProcessingUnitAdmissionHandler : public std::enable_shared_from_this<Proce
     std::shared_ptr<std::vector<folly::Promise<pipelines::SegmentAndSlice>>> promises_;
 
     // State to hand-roll a folly::window over the segment loads on the IO pool
+    // We do this so that when the processing unit budget is much higher than the window size, we still
+    // get sensible queuing behaviour on the IO pools. Benchmarking on PR #3191 showed a major performance
+    // penalty without this windowing, due to the round-robin scheduling on the IO thread pools.
     std::mutex window_mutex_; // protects the 3 fields below
     std::vector<bool> i_th_segment_enqueued_;
     std::deque<size_t> segments_queued_for_read_;
@@ -164,5 +167,9 @@ class ProcessingUnitAdmissionHandler : public std::enable_shared_from_this<Proce
 };
 
 size_t max_resident_processing_units(const std::vector<std::vector<size_t>>& processing_unit_indexes);
+
+// Read window: the number of segment reads submitted but not completed at any given time. Always >= 1. Defaults to
+// 2*io_thread_count.
+size_t segment_read_window();
 
 } // namespace arcticdb::version_store

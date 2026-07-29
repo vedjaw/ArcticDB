@@ -95,6 +95,32 @@ If only `NumCPUThreads` is set, `NumIOThreads` will still default to x1.5 `NumCP
 
 <sup>\*</sup>On Linux machines, this core count takes cgroups into account. In particular, this means that CPU limits are respected in processes running in Kubernetes.
 
+### VersionStore.NumProcessingUnitsLive
+
+`QueryBuilder` operations (`filter`, `groupby`, `resample`, etc.) and manual column stats creation read data in units of one or
+more segments. This setting bounds how many of those units can be admitted into memory at once: an admitted unit's segments
+are decoded and held in memory until processing on that unit finishes. Without this bound, if in-memory processing falls
+behind the read rate, decoded segments for the whole symbol can accumulate in memory.
+
+Defaults to `VersionStore.SegmentReadWindow` divided by the largest number of segments in a single processing unit, rounded
+up, floored at `VersionStore.NumCPUThreads`. Note that the window-based term scales with `NumIOThreads`, so it may not
+meaningfully reduce peak memory use on machines configured with large IO threadpools - set this explicitly to a small
+value (e.g. 8) to bound memory more aggressively, at some cost to wall time.
+
+Values:
+* A positive integer: the maximum number of processing units resident in memory at once.
+* `0`: disables the bound (residency is unbounded, so `SegmentReadWindow` alone governs how many segment reads are in
+  flight).
+
+### VersionStore.SegmentReadWindow
+
+Bounds how many segment reads can be submitted to the IO threadpool but not yet completed at any one time, across all
+operations that read data.
+
+Defaults to `2 * VersionStore.NumIOThreads`.
+
+Must be at least 1.
+
 ### VersionStore.WillItemBePickledWarningMsg
 
 Control whether a detailed message explaining how the item is normalized is logged when calling the `will_item_be_pickled` function.
