@@ -397,7 +397,7 @@ void SortedAggregator<aggregation_operator, closed_boundary>::check_aggregator_s
 ) const {
     schema::check<ErrorCode::E_UNSUPPORTED_COLUMN_TYPE>(
             (is_time_type(data_type) && aggregation_operator != AggregationOperator::SUM) ||
-                    (is_numeric_or_time_type(data_type) && !is_time_type(data_type)) || is_bool_type(data_type) ||
+                    is_numeric_type(data_type) || is_bool_type(data_type) ||
                     (is_sequence_type(data_type) && (aggregation_operator == AggregationOperator::FIRST ||
                                                      aggregation_operator == AggregationOperator::LAST ||
                                                      aggregation_operator == AggregationOperator::COUNT)),

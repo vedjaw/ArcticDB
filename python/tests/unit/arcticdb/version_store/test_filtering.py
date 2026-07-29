@@ -253,7 +253,6 @@ def test_filter_datetime_naive(lmdb_version_store_v1, any_output_format, column_
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("flipped", (True, False))
 @pytest.mark.parametrize("function", ("__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_filter_datetime_col_against_numeric_value(
     dtype, flipped, function, lmdb_version_store_v1, any_output_format, column_stats_filtering_enabled_and_disabled
 ):
@@ -276,7 +275,6 @@ def test_filter_datetime_col_against_numeric_value(
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("flipped", (True, False))
 @pytest.mark.parametrize("function", ("__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_filter_numeric_col_against_datetime_value(
     dtype, flipped, function, lmdb_version_store_v1, any_output_format, column_stats_filtering_enabled_and_disabled
 ):
@@ -298,7 +296,6 @@ def test_filter_numeric_col_against_datetime_value(
 
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("function", ("isin", "isnotin"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_filter_datetime_against_numeric_isin(
     function, dtype, lmdb_version_store_v1, any_output_format, column_stats_filtering_enabled_and_disabled
 ):
@@ -316,7 +313,6 @@ def test_filter_datetime_against_numeric_isin(
 
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("function", ("isin", "isnotin"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_filter_numeric_against_datetime_isin(
     function, dtype, lmdb_version_store_v1, any_output_format, column_stats_filtering_enabled_and_disabled
 ):
@@ -334,7 +330,6 @@ def test_filter_numeric_against_datetime_isin(
 
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("function", ("__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_filter_datetime_col_against_numeric_col(
     dtype, function, lmdb_version_store_v1, any_output_format, column_stats_filtering_enabled_and_disabled
 ):
@@ -352,7 +347,6 @@ def test_filter_datetime_col_against_numeric_col(
 
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("function", ("__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_filter_numeric_col_against_datetime_col(
     dtype, function, lmdb_version_store_v1, any_output_format, column_stats_filtering_enabled_and_disabled
 ):

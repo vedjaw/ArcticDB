@@ -40,7 +40,7 @@ VariantData unary_operator(const Value& val, Func&& func) {
     auto output = std::make_unique<Value>();
     details::visit_type(val.data_type(), [&](auto val_tag) {
         using type_info = ScalarTypeInfo<decltype(val_tag)>;
-        if constexpr (!is_numeric_or_time_type(type_info::data_type)) {
+        if constexpr (!is_numeric_type(type_info::data_type)) {
             user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                     "Cannot perform unary operation {} ({})",
                     unary_operation_to_string(func, val.to_string<typename type_info::RawType>()),
@@ -69,7 +69,7 @@ VariantData unary_operator(const ColumnWithStrings& col, Func&& func) {
 
     details::visit_type(col.column_->type().data_type(), [&](auto col_tag) {
         using type_info = ScalarTypeInfo<decltype(col_tag)>;
-        if constexpr (is_numeric_or_time_type(type_info::data_type)) {
+        if constexpr (is_numeric_type(type_info::data_type)) {
             using TargetType =
                     typename unary_operation_promoted_type<typename type_info::RawType, std::remove_reference_t<Func>>::
                             type;

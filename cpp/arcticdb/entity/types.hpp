@@ -126,6 +126,8 @@ constexpr bool is_numeric_or_time_type(ValueType v) {
     return is_time_type(v) || (uint8_t(v) >= uint8_t(ValueType::UINT) && uint8_t(v) <= uint8_t(ValueType::FLOAT));
 }
 
+constexpr bool is_numeric_type(ValueType v) { return is_numeric_or_time_type(v) && !is_time_type(v); }
+
 constexpr bool is_floating_point_type(ValueType v) { return uint8_t(v) == uint8_t(ValueType::FLOAT); }
 
 constexpr bool is_integer_type(ValueType v) {
@@ -249,6 +251,8 @@ constexpr bool is_sequence_type(DataType v) { return is_sequence_type(slice_valu
 
 constexpr bool is_numeric_or_time_type(DataType v) { return is_numeric_or_time_type(slice_value_type(v)); }
 
+constexpr bool is_numeric_type(DataType v) { return is_numeric_type(slice_value_type(v)); }
+
 constexpr bool is_bool_type(DataType dt) { return slice_value_type(dt) == ValueType::BOOL; }
 
 constexpr bool is_bool_object_type(DataType dt) { return slice_value_type(dt) == ValueType::BOOL_OBJECT; }
@@ -273,9 +277,30 @@ constexpr bool is_utf_type(DataType v) { return is_utf_type(slice_value_type(v))
 
 constexpr bool is_empty_type(DataType v) { return is_empty_type(slice_value_type(v)); }
 
+// Timestamps are stored as int64 nanosecond counts, so mixing them with plain numeric types compiles and silently
+// produces meaningless results. These two predicates gate the QueryBuilder expression pipeline against that.
+constexpr bool is_time_numeric_mismatch(DataType a, DataType b) {
+    return is_numeric_or_time_type(a) && is_numeric_or_time_type(b) && is_time_type(a) != is_time_type(b);
+}
+
+constexpr bool numeric_types_compatible(DataType a, DataType b) {
+    return is_numeric_or_time_type(a) && is_numeric_or_time_type(b) && !is_time_numeric_mismatch(a, b);
+}
+
 static_assert(slice_value_type(DataType::UINT16) == ValueType(1));
 static_assert(get_type_size(DataType::UINT32) == 4);
 static_assert(get_type_size(DataType::UINT64) == 8);
+
+static_assert(is_numeric_or_time_type(DataType::NANOSECONDS_UTC64));
+static_assert(!is_numeric_type(DataType::NANOSECONDS_UTC64));
+static_assert(is_numeric_type(DataType::INT64));
+static_assert(is_time_numeric_mismatch(DataType::NANOSECONDS_UTC64, DataType::INT64));
+static_assert(!is_time_numeric_mismatch(DataType::NANOSECONDS_UTC64, DataType::NANOSECONDS_UTC64));
+static_assert(!is_time_numeric_mismatch(DataType::NANOSECONDS_UTC64, DataType::UTF_DYNAMIC64));
+static_assert(numeric_types_compatible(DataType::NANOSECONDS_UTC64, DataType::NANOSECONDS_UTC64));
+static_assert(numeric_types_compatible(DataType::INT64, DataType::FLOAT32));
+static_assert(!numeric_types_compatible(DataType::NANOSECONDS_UTC64, DataType::INT64));
+static_assert(!numeric_types_compatible(DataType::EMPTYVAL, DataType::INT64));
 
 constexpr ValueType get_value_type(char specifier) noexcept {
     switch (specifier) {

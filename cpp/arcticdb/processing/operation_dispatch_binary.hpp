@@ -128,8 +128,9 @@ VariantData binary_membership(const ColumnWithStrings& column_with_strings, Valu
                         user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                                 "Binary membership '{}' not implemented for bools", func
                         );
-                    } else if constexpr (is_numeric_or_time_type(col_type_info::data_type) &&
-                                         is_numeric_or_time_type(val_set_type_info::data_type)) {
+                    } else if constexpr (numeric_types_compatible(
+                                                 col_type_info::data_type, val_set_type_info::data_type
+                                         )) {
                         using WideType = typename binary_operation_promoted_type<
                                 typename col_type_info::RawType,
                                 typename val_set_type_info::RawType,
@@ -156,6 +157,17 @@ VariantData binary_membership(const ColumnWithStrings& column_with_strings, Valu
                                         return func(static_cast<WideType>(input_value), *typed_value_set);
                                     }
                                 }
+                        );
+                    } else if constexpr (is_time_numeric_mismatch(
+                                                 col_type_info::data_type, val_set_type_info::data_type
+                                         )) {
+                        raise_time_numeric_mismatch(
+                                fmt::format("{}({}, set)", func, column_with_strings.column_name_),
+                                column_with_strings.column_name_,
+                                col_type_info::data_type,
+                                "the value set",
+                                val_set_type_info::data_type,
+                                MixedTimeNumericOp::COMPARE
                         );
                     } else {
                         user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
@@ -234,8 +246,7 @@ VariantData binary_comparator(const ColumnWithStrings& left, const ColumnWithStr
                             );
                         }
                 );
-            } else if constexpr ((is_numeric_or_time_type(left_type_info::data_type) &&
-                                  is_numeric_or_time_type(right_type_info::data_type)) ||
+            } else if constexpr (numeric_types_compatible(left_type_info::data_type, right_type_info::data_type) ||
                                  (is_bool_type(left_type_info::data_type) && is_bool_type(right_type_info::data_type)
                                  )) {
                 using comp = typename arcticdb::
@@ -259,6 +270,15 @@ VariantData binary_comparator(const ColumnWithStrings& left, const ColumnWithStr
                                     static_cast<typename comp::right_type>(right_value)
                             );
                         }
+                );
+            } else if constexpr (is_time_numeric_mismatch(left_type_info::data_type, right_type_info::data_type)) {
+                raise_time_numeric_mismatch(
+                        binary_operation_column_name(left.column_name_, func, right.column_name_),
+                        left.column_name_,
+                        left_type_info::data_type,
+                        right.column_name_,
+                        right_type_info::data_type,
+                        MixedTimeNumericOp::COMPARE
                 );
             } else {
                 user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
@@ -326,8 +346,7 @@ VariantData binary_comparator(const ColumnWithStrings& column_with_strings, cons
                                     }
                                 }
                         );
-                    } else if constexpr ((is_numeric_or_time_type(col_type_info::data_type) &&
-                                          is_numeric_or_time_type(val_type_info::data_type)) ||
+                    } else if constexpr (numeric_types_compatible(col_type_info::data_type, val_type_info::data_type) ||
                                          (is_bool_type(col_type_info::data_type) &&
                                           is_bool_type(val_type_info::data_type))) {
                         using ColType = typename col_type_info::RawType;
@@ -367,6 +386,19 @@ VariantData binary_comparator(const ColumnWithStrings& column_with_strings, cons
                                 }
                         );
 
+                    } else if constexpr (is_time_numeric_mismatch(col_type_info::data_type, val_type_info::data_type)) {
+                        raise_time_numeric_mismatch(
+                                binary_operation_column_name(
+                                        column_with_strings.column_name_,
+                                        func,
+                                        val.to_string<typename val_type_info::RawType>()
+                                ),
+                                column_with_strings.column_name_,
+                                col_type_info::data_type,
+                                val.to_string<typename val_type_info::RawType>(),
+                                val_type_info::data_type,
+                                MixedTimeNumericOp::COMPARE
+                        );
                     } else {
                         user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                                 "Invalid comparison {}",
@@ -490,8 +522,20 @@ VariantData binary_operator(const Value& left, const Value& right, Func&& func) 
         using left_type_info = ScalarTypeInfo<decltype(left_tag)>;
         details::visit_type(right.data_type(), [&](auto right_tag) {
             using right_type_info = ScalarTypeInfo<decltype(right_tag)>;
-            if constexpr (!is_numeric_or_time_type(left_type_info::data_type) ||
-                          !is_numeric_or_time_type(right_type_info::data_type)) {
+            if constexpr (is_time_numeric_mismatch(left_type_info::data_type, right_type_info::data_type)) {
+                raise_time_numeric_mismatch(
+                        binary_operation_column_name(
+                                left.to_string<typename left_type_info::RawType>(),
+                                func,
+                                right.to_string<typename right_type_info::RawType>()
+                        ),
+                        left.to_string<typename left_type_info::RawType>(),
+                        left_type_info::data_type,
+                        right.to_string<typename right_type_info::RawType>(),
+                        right_type_info::data_type,
+                        MixedTimeNumericOp::ARITHMETIC
+                );
+            } else if constexpr (!numeric_types_compatible(left_type_info::data_type, right_type_info::data_type)) {
                 user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                         "Non-numeric type provided to binary operation: {}",
                         binary_operation_with_types_to_string(
@@ -528,8 +572,16 @@ VariantData binary_operator(const ColumnWithStrings& left, const ColumnWithStrin
         using left_type_info = ScalarTypeInfo<decltype(left_tag)>;
         details::visit_type(right.column_->type().data_type(), [&](auto right_tag) {
             using right_type_info = ScalarTypeInfo<decltype(right_tag)>;
-            if constexpr (!is_numeric_or_time_type(left_type_info::data_type) ||
-                          !is_numeric_or_time_type(right_type_info::data_type)) {
+            if constexpr (is_time_numeric_mismatch(left_type_info::data_type, right_type_info::data_type)) {
+                raise_time_numeric_mismatch(
+                        binary_operation_column_name(left.column_name_, func, right.column_name_),
+                        left.column_name_,
+                        left_type_info::data_type,
+                        right.column_name_,
+                        right_type_info::data_type,
+                        MixedTimeNumericOp::ARITHMETIC
+                );
+            } else if constexpr (!numeric_types_compatible(left_type_info::data_type, right_type_info::data_type)) {
                 user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                         "Non-numeric column provided to binary operation: {}",
                         binary_operation_with_types_to_string(
@@ -573,8 +625,18 @@ VariantData binary_operator(const ColumnWithStrings& col, const Value& val, Func
         using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
         details::visit_type(val.data_type(), [&](auto val_tag) {
             using val_type_info = ScalarTypeInfo<decltype(val_tag)>;
-            if constexpr (!is_numeric_or_time_type(col_type_info::data_type) ||
-                          !is_numeric_or_time_type(val_type_info::data_type)) {
+            if constexpr (is_time_numeric_mismatch(col_type_info::data_type, val_type_info::data_type)) {
+                raise_time_numeric_mismatch(
+                        binary_operation_column_name(
+                                col.column_name_, func, val.to_string<typename val_type_info::RawType>()
+                        ),
+                        col.column_name_,
+                        col_type_info::data_type,
+                        val.to_string<typename val_type_info::RawType>(),
+                        val_type_info::data_type,
+                        MixedTimeNumericOp::ARITHMETIC
+                );
+            } else if constexpr (!numeric_types_compatible(col_type_info::data_type, val_type_info::data_type)) {
                 std::string error_message;
                 user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                         "Non-numeric type provided to binary operation: {}",

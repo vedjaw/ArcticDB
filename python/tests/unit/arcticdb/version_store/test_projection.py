@@ -271,7 +271,6 @@ def test_project_pow_dynamic(lmdb_version_store_dynamic_schema_v1, any_output_fo
 
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("op", ("__add__", "__sub__", "__mul__", "__truediv__"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_project_datetime_col_with_numeric_scalar(dtype, op, lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
@@ -287,7 +286,6 @@ def test_project_datetime_col_with_numeric_scalar(dtype, op, lmdb_version_store_
 
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("op", ("__add__", "__sub__", "__mul__", "__truediv__"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_project_numeric_col_with_datetime_scalar(dtype, op, lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
@@ -303,7 +301,6 @@ def test_project_numeric_col_with_datetime_scalar(dtype, op, lmdb_version_store_
 
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("op", ("__add__", "__sub__", "__mul__", "__truediv__"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_project_datetime_col_with_numeric_col(dtype, op, lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
@@ -318,7 +315,6 @@ def test_project_datetime_col_with_numeric_col(dtype, op, lmdb_version_store_v1,
 
 @pytest.mark.parametrize("dtype", (np.int64, np.uint64, np.float64, np.float32))
 @pytest.mark.parametrize("op", ("__add__", "__sub__", "__mul__", "__truediv__"))
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_project_numeric_col_with_datetime_col(dtype, op, lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
@@ -331,7 +327,6 @@ def test_project_numeric_col_with_datetime_col(dtype, op, lmdb_version_store_v1,
         lib.read(symbol, query_builder=q)
 
 
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_project_abs_datetime_col(lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
@@ -344,7 +339,6 @@ def test_project_abs_datetime_col(lmdb_version_store_v1, any_output_format):
         lib.read(symbol, query_builder=q)
 
 
-@pytest.mark.xfail(reason="Bug - see 8065794446")
 def test_project_neg_datetime_col(lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
