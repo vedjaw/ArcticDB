@@ -18,6 +18,7 @@ import os
 import threading
 import pytest
 import pandas as pd
+import numpy as np
 import platform
 import random
 import re
@@ -140,8 +141,65 @@ def _set_multiprocessing_start_method_for_macos():
 _faulthandler_file = None  # kept open so faulthandler can write to the fd
 
 
+def _is_infer_string_dtype(dtype):
+    # pandas' "str" dtype (StringDtype with na_value=np.nan), the default under future.infer_string.
+    return isinstance(dtype, pd.StringDtype) and getattr(dtype, "na_value", pd.NA) is np.nan
+
+
+def _coerce_infer_string_index(index):
+    if isinstance(index, pd.MultiIndex):
+        levels = [index.get_level_values(i) for i in range(index.nlevels)]
+        if any(_is_infer_string_dtype(level.dtype) for level in levels):
+            return pd.MultiIndex.from_arrays(
+                [level.astype(object) if _is_infer_string_dtype(level.dtype) else level for level in levels],
+                names=index.names,
+            )
+        return index
+    return index.astype(object) if _is_infer_string_dtype(index.dtype) else index
+
+
+def _coerce_infer_string_to_object(item):
+    # Test-only shim for the infer_string variant. Under future.infer_string the tests build their
+    # input frames with the arrow-backed "str" dtype, which ArcticDB does not accept on write. We
+    # downcast to object right before normalization so writes behave exactly as they did before the
+    # option; reads still return the str dtype via the normal future.infer_string read path. This
+    # keeps production write behaviour unchanged (it still rejects the str dtype).
+    if isinstance(item, pd.DataFrame):
+        item = item.copy(deep=False)
+        for col in item.columns:
+            if _is_infer_string_dtype(item[col].dtype):
+                item[col] = item[col].astype(object)
+        item.index = _coerce_infer_string_index(item.index)
+    elif isinstance(item, pd.Series):
+        item = item.copy(deep=False)
+        if _is_infer_string_dtype(item.dtype):
+            item = item.astype(object)
+        item.index = _coerce_infer_string_index(item.index)
+    return item
+
+
+def _install_infer_string_write_shim():
+    from arcticdb.version_store._store import NativeVersionStore
+
+    original = NativeVersionStore._try_normalize
+
+    def _try_normalize(self, symbol, dataframe, *args, **kwargs):
+        return original(self, symbol, _coerce_infer_string_to_object(dataframe), *args, **kwargs)
+
+    NativeVersionStore._try_normalize = _try_normalize
+
+
 # silence warnings about custom markers
 def pytest_configure(config):
+    if os.environ.get("ARCTICDB_PYTEST_INFER_STRING") == "1":
+        if not _ARROW_BACKED_STR_DTYPE_SUPPORTED:
+            raise pytest.UsageError(
+                f"ARCTICDB_PYTEST_INFER_STRING=1 requires pandas>=2.3 for the arrow-backed str dtype, "
+                f"but found pandas {pd.__version__}"
+            )
+        pd.set_option("future.infer_string", True)
+        _install_infer_string_write_shim()
+
     config.addinivalue_line("markers", "storage: Mark tests related to storage functionality")
     config.addinivalue_line("markers", "authentication: Mark tests related to authentication functionality")
     config.addinivalue_line("markers", "pipeline: Mark tests related to pipeline functionality")
@@ -300,29 +358,6 @@ def only_test_encoding_version_v1(request):
     ],
 )
 def encoding_version(request):
-    return request.param
-
-
-@pytest.fixture(params=[False, True], ids=["numpy_strings", "infer_strings"])
-def infer_string(request):
-    try:
-        with pd.option_context("future.infer_string", request.param):
-            yield request.param
-    except pd.errors.OptionError:
-        if request.param:
-            pytest.skip("pandas too old for future.infer_string")
-        yield request.param
-
-
-@pytest.fixture(params=[False, True], ids=["consolidate", "skip_consolidation"])
-def skip_consolidation(request):
-    return request.param
-
-
-@pytest.fixture(params=[False, True], ids=["write_object", "write_str"])
-def write_string_dtype(request):
-    if request.param:
-        pytest.skip("writing the pandas arrow-backed str dtype is not yet supported")
     return request.param
 
 
