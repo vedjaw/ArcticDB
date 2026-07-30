@@ -221,12 +221,14 @@ def test_compact_data_docstring_example_v2(lmdb_library):
     assert len(lib_tool.read_index("sym")) == 1
 
 
-def test_compact_data_symbol_doesnt_exist(lmdb_version_store_v1):
-    lib = lmdb_version_store_v1
-    sym = "test_compact_data_symbol_doesnt_exist"
-    with pytest.raises(StorageException) as e:
-        lib.compact_data(sym)
-    assert sym in str(e.value)
+@pytest.mark.parametrize("batch", [False])
+class TestCompactData:
+    def test_compact_data_symbol_doesnt_exist(self, lmdb_version_store_v1, batch):
+        lib = lmdb_version_store_v1
+        sym = "test_compact_data_symbol_doesnt_exist"
+        with pytest.raises(StorageException) as e:
+            lib.batch_compact_data([sym]) if batch else lib.compact_data(sym)
+        assert sym in str(e.value)
 
 
 @pytest.mark.parametrize("rows_per_segment", [0, -1, -100_000])

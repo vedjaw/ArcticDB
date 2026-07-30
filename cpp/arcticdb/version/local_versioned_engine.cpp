@@ -1313,12 +1313,28 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
     );
     std::vector<folly::Future<VersionedItem>> version_futures;
     auto resolved_rows_per_segment = rows_per_segment.value_or(write_options_.segment_row_size);
-    for (auto&& update_info_fut : update_info_futs) {
+    for (auto&& [idx, update_info_fut] : folly::enumerate(update_info_futs)) {
         version_futures.push_back(
                 std::move(update_info_fut)
                         .via(&async::cpu_executor())
-                        .thenValue([this, resolved_rows_per_segment, prune_previous_versions](UpdateInfo&& update_info
-                                   ) {
+                        .thenValue([this,
+                                    &stream_id = stream_ids[idx],
+                                    resolved_rows_per_segment,
+                                    prune_previous_versions](UpdateInfo&& update_info) {
+                            storage::check<ErrorCode::E_SYMBOL_NOT_FOUND>(
+                                    update_info.previous_index_key_.has_value(),
+                                    "Cannot compact data of non-existent symbol \"{}\".",
+                                    stream_id
+                            );
+                            // We could make this work by compacting the leaf nodes, but it is not obviously worth the
+                            // effort at this stage Leaf nodes of recursively normalized data cannot become fragmented
+                            // through appends/updates, so it would only be useful for changing the slicing by an
+                            // explicitly provided rows_per_segment
+                            schema::check<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA>(
+                                    update_info.previous_index_key_->type() != KeyType::MULTI_KEY,
+                                    "Cannot compact data of recursively normalized symbol {}",
+                                    stream_id
+                            );
                             return async_compact_data_internal(
                                     std::move(update_info), resolved_rows_per_segment, prune_previous_versions
                             );
