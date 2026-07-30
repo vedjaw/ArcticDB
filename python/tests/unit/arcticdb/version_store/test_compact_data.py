@@ -237,7 +237,8 @@ def test_compact_data_invalid_rows_per_segment(lmdb_version_store_v1, rows_per_s
         lib.compact_data(sym, rows_per_segment=rows_per_segment)
 
 
-def test_compact_data_maintain_metadata(lmdb_version_store_v1):
+@pytest.mark.parametrize("batch", [False, True])
+def test_compact_data_maintain_metadata(lmdb_version_store_v1, batch):
     lib = lmdb_version_store_v1
     sym = "test_compact_data_maintain_metadata"
     df = pd.DataFrame({"col": np.arange(10)})
@@ -245,7 +246,7 @@ def test_compact_data_maintain_metadata(lmdb_version_store_v1):
     metadata = {"hello": "world"}
     lib.append(sym, df, metadata=metadata)
     assert lib.read_metadata(sym).metadata == metadata
-    lib.compact_data(sym)
+    lib.batch_compact_data(sym) if batch else lib.compact_data(sym)
     assert len(lib.read_index(sym)) == 1
     assert lib.read_metadata(sym).metadata == metadata
 
