@@ -102,13 +102,18 @@ more segments. This setting bounds how many of those units can be admitted into 
 are decoded and held in memory until processing on that unit finishes. Without this bound, if in-memory processing falls
 behind the read rate, decoded segments for the whole symbol can accumulate in memory.
 
-Defaults to twice `VersionStore.SegmentReadWindow` divided by the largest number of segments in a single processing unit,
-rounded up, floored at `VersionStore.NumCPUThreads`. The factor of two keeps segments queued ahead of the read window, so
-reads are not gated on processing completing.
+Defaults to `VersionStore.SegmentReadWindow` divided by the largest number of segments in a single processing unit
+(rounded up), plus `VersionStore.NumCPUThreads`. The first term admits enough units to keep the read window full; the
+second lets every CPU thread hold a unit for processing without taking capacity away from the window, so reads are not
+gated on processing completing.
 
-Note that the window-based term scales with `NumIOThreads`, so on machines configured with large IO threadpools the
-default will not meaningfully reduce peak memory use - set this explicitly to a small value (e.g. 8) to bound memory
-aggressively, at a significant cost to wall time.
+Note that the first term scales with `NumIOThreads` and the second with `NumCPUThreads`, so on a machine with large
+threadpools the default is correspondingly large and will not meaningfully reduce peak memory use. It is a guard-rail
+against processing falling a long way behind reads, not a tight bound.
+
+**To bound memory in absolute terms, set this explicitly to a small value** such as 8. That is markedly effective but
+costs wall time: benchmarking a 100M row x 100 column symbol on S3 measured `K=8` cutting peak memory by
+80-85% for manual column stats creation and 57-73% for `resample`, for a 54-217% increase in wall time.
 
 Values:
 * A positive integer: the maximum number of processing units resident in memory at once.

@@ -21,17 +21,11 @@ namespace arcticdb::version_store {
 // dividing by the largest unit size, so it does not impact normal reads (the read window then governs and the schedule
 // reduces to folly::window) while still capping residency if processing is slow.
 //
-// WINDOW_SLACK keeps admitted-but-unread segments queued ahead of the window. Without it the two limits bind at the
-// same point for single-segment units: admitting K units makes exactly read_window segments eligible, the window
-// dispatches all of them, and every later read completion finds the queue empty, so reads resume only when a unit
-// finishes processing. That reintroduces the coupling the read window exists to remove, and measured 3-5% slower wall
-// time on filter (tcmalloc, the lowest-variance allocator) for no reduction in peak memory.
-//
-// The division is floored at cpu_thread_count so operations with wide processing units still queue processing work on
-// the CPU pool: resample buckets spanning ~26 segments each reduced the un-floored division to a K of 1-2 at low
-// thread counts, which serialised admission almost completely and measured 7.5-9x slower wall time.
+// Adding one unit per CPU thread means every thread can hold a unit without taking
+// capacity from the window. It significantly helps performance for large processing units (eg resamples on large buckets)
+// where benchmarking showed an order of magnitude performance regression without this term, as without it
+// we effectively serialize work (for large processing units).
 size_t max_resident_processing_units(const std::vector<std::vector<size_t>>& processing_unit_indexes) {
-    constexpr int64_t WINDOW_SLACK = 2;
     size_t max_unit_size = 0;
     for (const auto& unit : processing_unit_indexes) {
         max_unit_size = std::max(max_unit_size, unit.size());
@@ -40,10 +34,10 @@ size_t max_resident_processing_units(const std::vector<std::vector<size_t>>& pro
         return 1;
     }
     const int64_t read_window = static_cast<int64_t>(segment_read_window());
-    const int64_t window_based_limit = WINDOW_SLACK * ((read_window + static_cast<int64_t>(max_unit_size) - 1) /
-                                                       static_cast<int64_t>(max_unit_size));
+    const int64_t units_to_fill_window =
+            (read_window + static_cast<int64_t>(max_unit_size) - 1) / static_cast<int64_t>(max_unit_size);
     const int64_t cpu_thread_count = static_cast<int64_t>(async::TaskScheduler::instance()->cpu_thread_count());
-    const int64_t default_residency_limit = std::max(window_based_limit, cpu_thread_count);
+    const int64_t default_residency_limit = units_to_fill_window + cpu_thread_count;
     const int64_t configured =
             ConfigsMap::instance()->get_int("VersionStore.NumProcessingUnitsLive", default_residency_limit);
     if (configured == 0) {

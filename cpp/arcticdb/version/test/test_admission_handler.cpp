@@ -613,11 +613,14 @@ struct ScopedThreadCounts {
 };
 } // namespace
 
-TEST(MaxResidentProcessingUnits, FloorsAtCpuThreadCountForWideUnits) {
+// Dividing the window by a wide unit size rounds down to almost nothing, so the per-CPU-thread term is what keeps
+// enough units admitted to occupy the CPU pool. This is the case that used to need an explicit floor.
+TEST(MaxResidentProcessingUnits, CpuTermDominatesForWideUnits) {
     ScopedThreadCounts threads{/*cpu=*/4, /*io=*/2};
     const std::vector<std::vector<size_t>> wide_units{{0, 1, 2, 3, 4, 5, 6, 7}}; // max_unit_size = 8
-    // read_window = 2*2 = 4; 2 * ceil(4 / 8) = 2, floored to cpu_thread_count = 4
-    EXPECT_EQ(version_store::max_resident_processing_units(wide_units), 4u);
+    // read_window = 2*2 = 4; ceil(4 / 8) = 1, plus cpu_thread_count = 4
+    EXPECT_EQ(version_store::max_resident_processing_units(wide_units), 5u);
+    EXPECT_GE(version_store::max_resident_processing_units(wide_units), 4u);
 }
 
 // For single-segment units the budget must exceed the read window, so segments stay queued ahead of it and read
@@ -625,8 +628,8 @@ TEST(MaxResidentProcessingUnits, FloorsAtCpuThreadCountForWideUnits) {
 TEST(MaxResidentProcessingUnits, ExceedsReadWindowForNarrowUnits) {
     ScopedThreadCounts threads{/*cpu=*/2, /*io=*/8};
     const std::vector<std::vector<size_t>> narrow_units{{0}, {1}, {2}}; // max_unit_size = 1
-    // read_window = 2*8 = 16; 2 * ceil(16 / 1) = 32, cpu_thread_count = 2 does not bind
-    EXPECT_EQ(version_store::max_resident_processing_units(narrow_units), 32u);
+    // read_window = 2*8 = 16; ceil(16 / 1) = 16, plus cpu_thread_count = 2
+    EXPECT_EQ(version_store::max_resident_processing_units(narrow_units), 18u);
     EXPECT_GT(version_store::max_resident_processing_units(narrow_units), version_store::segment_read_window());
 }
 
