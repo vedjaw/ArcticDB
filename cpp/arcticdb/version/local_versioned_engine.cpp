@@ -1301,9 +1301,8 @@ VersionedItem LocalVersionedEngine::compact_data_internal(
 }
 
 std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_compact_data_internal(
-        ARCTICDB_UNUSED const std::vector<StreamId>& stream_ids,
-        ARCTICDB_UNUSED std::optional<uint64_t> rows_per_segment, ARCTICDB_UNUSED bool prune_previous_versions,
-        ARCTICDB_UNUSED bool throw_on_error
+        const std::vector<StreamId>& stream_ids, std::optional<uint64_t> rows_per_segment, bool prune_previous_versions,
+        bool throw_on_error
 ) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: batch_compact_data");
     py::gil_scoped_release release_gil;
@@ -1317,13 +1316,13 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
     for (auto&& update_info_fut : update_info_futs) {
         version_futures.push_back(
                 std::move(update_info_fut)
-                        .thenValueInline(
-                                [this, resolved_rows_per_segment, prune_previous_versions](UpdateInfo&& update_info) {
-                                    return async_compact_data_internal(
-                                            std::move(update_info), resolved_rows_per_segment, prune_previous_versions
-                                    );
-                                }
-                        )
+                        .via(&async::cpu_executor())
+                        .thenValue([this, resolved_rows_per_segment, prune_previous_versions](UpdateInfo&& update_info
+                                   ) {
+                            return async_compact_data_internal(
+                                    std::move(update_info), resolved_rows_per_segment, prune_previous_versions
+                            );
+                        })
         );
     }
     auto compacted_versions = folly::collectAll(version_futures).get();
