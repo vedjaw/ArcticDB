@@ -53,8 +53,8 @@ class ProcessingUnitAdmissionHandler : public std::enable_shared_from_this<Proce
         i_th_segment_enqueued_(ranges_and_keys_->size(), false),
         read_window_(std::max<size_t>(1, read_window)),
         processing_units_(std::move(processing_units)),
-        max_processing_units_in_flight_(max_processing_units_in_flight),
-        next_unit_(max_processing_units_in_flight) {}
+        max_processing_units_in_flight_(std::max<size_t>(1, max_processing_units_in_flight)),
+        next_unit_(max_processing_units_in_flight_) {}
 
     // Used to chain downstream processing, possibly before any of the work is actually executing.
     // The work then gets kicked off by admit_initial_processing_units or on_processing_unit_complete.

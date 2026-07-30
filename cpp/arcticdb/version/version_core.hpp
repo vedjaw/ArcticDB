@@ -29,12 +29,7 @@
 #include <arcticdb/version/admission_handler.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <folly/futures/Future.h>
-#include <folly/futures/Promise.h>
-#include <atomic>
-#include <deque>
-#include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
