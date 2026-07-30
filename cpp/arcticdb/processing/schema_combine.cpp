@@ -11,11 +11,13 @@
 #include <google/protobuf/util/message_differencer.h>
 
 #include <arcticdb/entity/type_utils.hpp>
+#include <arcticdb/entity/types_proto.hpp>
 #include <arcticdb/entity/timeseries_descriptor.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/type_traits.hpp>
 
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -184,107 +186,135 @@ NormalizationMetadata accumulate_norm_metadata(
     return res;
 }
 
-// Reconcile the type of a field present in both schemas.
-TypeDescriptor combine_field_type(
-        const TypeDescriptor& base, const TypeDescriptor& other, TypePromotionPolicy policy, std::string_view name
+// Reconcile the type of a field present in more than one schema, returning nullopt when there is no
+// acceptable common type. Callers that must have a type turn that into an error; the inner join defers,
+// because a column with no common type does not matter if it does not reach the output.
+std::optional<TypeDescriptor> try_combine_field_type(
+        const TypeDescriptor& base, const TypeDescriptor& other, TypePromotionPolicy policy
 ) {
     if (base == other) {
         return base;
     }
-    if (policy == TypePromotionPolicy::Dynamic) {
-        if (auto common = has_valid_common_type(base, other); common.has_value()) {
-            return *common;
-        }
-        schema::raise<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-                "No valid common type between {} and {} for column {}", base, other, name
-        );
-    }
-    // Static: only empty->concrete and fixed->dynamic string promotions are allowed. Anything else must be
-    // trivially compatible or the combine raises.
-    if (is_empty_type(base.data_type())) {
-        return other;
-    }
-    if (is_empty_type(other.data_type())) {
-        return base;
-    }
-    if (is_sequence_type(base.data_type()) && is_sequence_type(other.data_type())) {
-        const bool base_dynamic = is_dynamic_string_type(base.data_type());
-        const bool other_dynamic = is_dynamic_string_type(other.data_type());
-        if (base_dynamic != other_dynamic) {
-            return base_dynamic ? base : other;
-        }
-    }
-    schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-            trivially_compatible_types(base, other),
-            "Incompatible types {} and {} for column {} under static schema",
-            base,
-            other,
-            name
-    );
-    return base;
-}
-
-// Reconcile the combined index descriptor. Append/update let an empty index defer to the concrete one; concat
-// requires the type and field count to match exactly.
-IndexDescriptorImpl combine_index_descriptor(
-        const IndexDescriptorImpl& base, const IndexDescriptorImpl& other, bool allow_empty_defer
-) {
-    if (allow_empty_defer) {
-        if (base.type() == IndexDescriptorImpl::Type::EMPTY) {
+    switch (policy) {
+    case TypePromotionPolicy::Dynamic:
+        return has_valid_common_type(base, other);
+    case TypePromotionPolicy::MostPermissive:
+        return promotable_type(base, other);
+    case TypePromotionPolicy::Static:
+        // Only empty->concrete and fixed->dynamic string promotions are allowed; anything else has to be
+        // byte-compatible already.
+        if (is_empty_type(base.data_type())) {
             return other;
         }
-        if (other.type() == IndexDescriptorImpl::Type::EMPTY) {
+        if (is_empty_type(other.data_type())) {
             return base;
         }
+        if (is_sequence_type(base.data_type()) && is_sequence_type(other.data_type()) &&
+            is_dynamic_string_type(base.data_type()) != is_dynamic_string_type(other.data_type())) {
+            return is_dynamic_string_type(base.data_type()) ? base : other;
+        }
+        return trivially_compatible_types(base, other) ? std::optional{base} : std::nullopt;
     }
-    schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-            base.type() == other.type(),
-            "Mismatching index type when combining schemas: {} and {}",
-            static_cast<int>(base.type()),
-            static_cast<int>(other.type())
-    );
-    schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-            base.field_count() == other.field_count(),
-            "Mismatching index field count when combining schemas: {} and {}",
-            base.field_count(),
-            other.field_count()
-    );
-    return base;
+    return std::nullopt;
 }
 
-// Merge the required (index / Series value) fields, positions [0, required_fields_count). Returns the set of
-// positions where the field names differed, which drives the output multi-index fake_field_pos for concat.
-std::unordered_set<size_t> add_required_fields(
-        StreamDescriptor& out, const StreamDescriptor& base, const StreamDescriptor& other, uint32_t required_fields,
-        const SchemaCombineOptions& options
+TypeDescriptor combine_field_type(
+        const TypeDescriptor& base, const TypeDescriptor& other, TypePromotionPolicy policy, std::string_view name
 ) {
-    std::unordered_set<size_t> non_matching_name_indices;
+    const auto combined = try_combine_field_type(base, other, policy);
     schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-            other.field_count() >= required_fields,
-            "Expected at least {} fields for index, but received {}",
-            required_fields,
-            other.field_count()
+            combined.has_value(), "No common type between {} and {} for column {}", base, other, name
     );
-    for (uint32_t idx = 0; idx < required_fields; ++idx) {
-        const auto& base_field = base.field(idx);
-        const auto& other_field = other.field(idx);
-        const auto type =
-                combine_field_type(base_field.type(), other_field.type(), options.type_promotion, base_field.name());
-        if (base_field.name() == other_field.name()) {
-            out.add_scalar_field(type.data_type(), base_field.name());
+    return *combined;
+}
+
+// An EMPTY index is compatible with everything and defers to the concrete one; otherwise the type and field
+// count must match. Deliberately the same for append and concat - concat should be no stricter than append.
+IndexDescriptorImpl combine_index_descriptors(std::span<const OutputSchema> schemas) {
+    auto result = schemas.front().stream_descriptor().index();
+    for (const auto& schema : schemas.subspan(1)) {
+        const auto& other = schema.stream_descriptor().index();
+        if (other.type() == IndexDescriptorImpl::Type::EMPTY) {
             continue;
         }
-        if (options.name_mismatch == RequiredNameMismatchPolicy::Raise) {
-            schema::raise<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-                    "Index/required field names must match when combining schemas: {} and {}",
-                    base_field.name(),
-                    other_field.name()
-            );
+        if (result.type() == IndexDescriptorImpl::Type::EMPTY) {
+            result = other;
+            continue;
         }
-        // ReconcileToFake: use the unnamed-multiindex naming scheme from _normalization.py so downstream
-        // processing that looks for these columns keeps working.
-        non_matching_name_indices.emplace(idx);
-        out.fields().add_field(type, idx == 0 ? "index" : fmt::format("__fkidx__{}", idx));
+        schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
+                result.type() == other.type(),
+                "Cannot combine {} index with {} index",
+                index_type_to_str(other.type()),
+                index_type_to_str(result.type())
+        );
+        schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
+                result.field_count() == other.field_count(),
+                "Mismatching index field count when combining schemas: {} and {}",
+                result.field_count(),
+                other.field_count()
+        );
+    }
+    return result;
+}
+
+// Merge the required fields - the index levels, plus the value column for a Series - which are always the
+// leading fields. Returns the positions where the names differed, which drive the output multi-index
+// fake_field_pos for concat.
+std::unordered_set<size_t> add_required_fields(
+        StreamDescriptor& out, std::span<const OutputSchema> schemas, std::span<const uint32_t> schema_required_fields,
+        uint32_t required_fields, const SchemaCombineOptions& options
+) {
+    std::unordered_set<size_t> non_matching_name_indices;
+    if (required_fields == 0) {
+        return non_matching_name_indices;
+    }
+    // Required fields never take the float64 fallback: index levels and the Series value column have to
+    // represent their values exactly, even where the data columns are allowed to lose precision.
+    const auto policy = options.type_promotion == TypePromotionPolicy::MostPermissive ? TypePromotionPolicy::Dynamic
+                                                                                      : options.type_promotion;
+    std::vector<std::pair<std::string, TypeDescriptor>> fields;
+    fields.reserve(required_fields);
+    for (size_t schema_idx = 0; schema_idx < schemas.size(); ++schema_idx) {
+        // Schemas that carry fewer leading fields than the output - one written with an empty index - have no
+        // index fields of their own to contribute, so they take the combined ones as they stand.
+        if (schema_required_fields[schema_idx] != required_fields) {
+            continue;
+        }
+        const auto& desc = schemas[schema_idx].stream_descriptor();
+        schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
+                desc.field_count() >= required_fields,
+                "Expected at least {} fields for index, but received {}",
+                required_fields,
+                desc.field_count()
+        );
+        for (uint32_t idx = 0; idx < required_fields; ++idx) {
+            const auto& field = desc.field(idx);
+            if (idx >= fields.size()) {
+                fields.emplace_back(std::string(field.name()), field.type());
+                continue;
+            }
+            auto& [name, type] = fields[idx];
+            type = combine_field_type(type, field.type(), policy, name);
+            if (name != field.name()) {
+                schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
+                        options.name_mismatch == RequiredNameMismatchPolicy::ReconcileToFake,
+                        "Index field names must match when combining schemas: {} and {}",
+                        name,
+                        field.name()
+                );
+                non_matching_name_indices.emplace(idx);
+            }
+        }
+    }
+    for (uint32_t idx = 0; idx < required_fields; ++idx) {
+        const auto& [name, type] = fields[idx];
+        if (non_matching_name_indices.contains(idx)) {
+            // Use the same naming scheme as _normalization.py does for unnamed multiindex levels, so that
+            // later processing which looks for columns of that form keeps working.
+            out.fields().add_field(type, idx == 0 ? "index" : fmt::format("__fkidx__{}", idx));
+        } else {
+            out.add_scalar_field(type.data_type(), name);
+        }
     }
     return non_matching_name_indices;
 }
@@ -300,64 +330,111 @@ std::vector<std::pair<std::string, TypeDescriptor>> data_columns(const StreamDes
     return out;
 }
 
-void add_data_columns(
-        StreamDescriptor& out, const StreamDescriptor& base, const StreamDescriptor& other, uint32_t required_fields,
+void add_identical_data_columns(
+        StreamDescriptor& out, std::span<const OutputSchema> schemas, std::span<const uint32_t> schema_required_fields,
         const SchemaCombineOptions& options
 ) {
-    const auto base_cols = data_columns(base, required_fields);
-    const auto other_cols = data_columns(other, required_fields);
-    std::unordered_map<std::string, TypeDescriptor> other_by_name;
-    for (const auto& [name, type] : other_cols) {
-        other_by_name.emplace(name, type);
-    }
-
-    if (options.missing_column == MissingColumnPolicy::Raise) {
-        // Static append/update: the two schemas must carry the same non-index columns in the same order.
+    auto columns = data_columns(schemas.front().stream_descriptor(), schema_required_fields.front());
+    for (size_t schema_idx = 1; schema_idx < schemas.size(); ++schema_idx) {
+        const auto& schema = schemas[schema_idx];
+        const auto other_columns = data_columns(schema.stream_descriptor(), schema_required_fields[schema_idx]);
         schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-                base_cols.size() == other_cols.size(),
-                "Mismatching column count when combining schemas under static schema: {} and {}",
-                base_cols.size(),
-                other_cols.size()
+                columns.size() == other_columns.size(),
+                "Mismatching column count when combining schemas: {} and {}",
+                columns.size(),
+                other_columns.size()
         );
-        for (size_t idx = 0; idx < base_cols.size(); ++idx) {
-            const auto& [base_name, base_type] = base_cols[idx];
-            const auto& [other_name, other_type] = other_cols[idx];
+        for (size_t idx = 0; idx < columns.size(); ++idx) {
+            auto& [name, type] = columns[idx];
+            const auto& [other_name, other_type] = other_columns[idx];
             schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-                    base_name == other_name,
-                    "Mismatching column name when combining schemas: {} and {}",
-                    base_name,
-                    other_name
+                    name == other_name, "Mismatching column name when combining schemas: {} and {}", name, other_name
             );
-            out.add_scalar_field(
-                    combine_field_type(base_type, other_type, options.type_promotion, base_name).data_type(), base_name
-            );
+            type = combine_field_type(type, other_type, options.type_promotion, name);
         }
-        return;
     }
+    for (const auto& [name, type] : columns) {
+        out.add_scalar_field(type.data_type(), name);
+    }
+}
 
-    // Keep (union) or Drop (intersection). Emit base columns in order first.
-    for (const auto& [name, base_type] : base_cols) {
-        auto it = other_by_name.find(name);
-        if (it != other_by_name.end()) {
-            out.add_scalar_field(
-                    combine_field_type(base_type, it->second, options.type_promotion, name).data_type(), name
-            );
-        } else if (options.missing_column == MissingColumnPolicy::Keep) {
-            out.add_scalar_field(base_type.data_type(), name);
-        }
-        // Drop: column missing from other, omit it.
+void add_common_data_columns(
+        StreamDescriptor& out, std::span<const OutputSchema> schemas, std::span<const uint32_t> schema_required_fields,
+        const SchemaCombineOptions& options
+) {
+    const auto base_columns = data_columns(schemas.front().stream_descriptor(), schema_required_fields.front());
+    // The combined type is optional because two schemas may disagree irreconcilably about a column that a
+    // third schema does not have at all, in which case the column is dropped and the clash is irrelevant.
+    // Cannot use ankerl::unordered_dense as its iterators are not stable across erase.
+    std::unordered_map<std::string, std::optional<TypeDescriptor>> columns_to_keep;
+    for (const auto& [name, type] : base_columns) {
+        columns_to_keep.emplace(name, type);
     }
-    if (options.missing_column == MissingColumnPolicy::Keep) {
-        // Then append columns unique to other, in other's order.
-        std::unordered_set<std::string> base_names;
-        for (const auto& [name, type] : base_cols) {
-            base_names.insert(name);
+    for (size_t schema_idx = 1; schema_idx < schemas.size(); ++schema_idx) {
+        ankerl::unordered_dense::map<std::string, TypeDescriptor> other_columns;
+        for (const auto& [name, type] :
+             data_columns(schemas[schema_idx].stream_descriptor(), schema_required_fields[schema_idx])) {
+            other_columns.emplace(name, type);
         }
-        for (const auto& [name, type] : other_cols) {
-            if (!base_names.contains(name)) {
-                out.add_scalar_field(type.data_type(), name);
+        for (auto it = columns_to_keep.begin(); it != columns_to_keep.end();) {
+            const auto other_it = other_columns.find(it->first);
+            if (other_it == other_columns.end()) {
+                it = columns_to_keep.erase(it);
+                continue;
+            }
+            if (it->second.has_value()) {
+                it->second = try_combine_field_type(*it->second, other_it->second, options.type_promotion);
+            }
+            ++it;
+        }
+    }
+    // Everything retained was present in every schema, so emit it in the base schema's order.
+    for (const auto& [name, _] : base_columns) {
+        if (const auto it = columns_to_keep.find(name); it != columns_to_keep.end()) {
+            schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
+                    it->second.has_value(), "No common type for column {} when combining schemas", name
+            );
+            out.add_scalar_field(it->second->data_type(), name);
+        }
+    }
+}
+
+void add_all_data_columns(
+        StreamDescriptor& out, std::span<const OutputSchema> schemas, std::span<const uint32_t> schema_required_fields,
+        const SchemaCombineOptions& options
+) {
+    ankerl::unordered_dense::map<std::string, TypeDescriptor> columns_to_keep;
+    // Maintain the order in which the columns first appeared across the schemas.
+    std::vector<std::string> column_names_to_keep;
+    for (size_t schema_idx = 0; schema_idx < schemas.size(); ++schema_idx) {
+        for (const auto& [name, type] :
+             data_columns(schemas[schema_idx].stream_descriptor(), schema_required_fields[schema_idx])) {
+            if (const auto [it, inserted] = columns_to_keep.try_emplace(name, type); inserted) {
+                column_names_to_keep.emplace_back(name);
+            } else {
+                it->second = combine_field_type(it->second, type, options.type_promotion, name);
             }
         }
+    }
+    for (const auto& name : column_names_to_keep) {
+        out.add_scalar_field(columns_to_keep.at(name).data_type(), name);
+    }
+}
+
+void add_data_columns(
+        StreamDescriptor& out, std::span<const OutputSchema> schemas, std::span<const uint32_t> schema_required_fields,
+        const SchemaCombineOptions& options
+) {
+    switch (options.missing_column) {
+    case MissingColumnPolicy::Raise:
+        add_identical_data_columns(out, schemas, schema_required_fields, options);
+        return;
+    case MissingColumnPolicy::Drop:
+        add_common_data_columns(out, schemas, schema_required_fields, options);
+        return;
+    case MissingColumnPolicy::Keep:
+        add_all_data_columns(out, schemas, schema_required_fields, options);
+        return;
     }
 }
 
@@ -428,12 +505,36 @@ NormalizationMetadata append_merge_norm_metadata(
     return result;
 }
 
-NormalizationMetadata reconcile_merge_norm_metadata(
-        const NormalizationMetadata& base, const NormalizationMetadata& other,
-        std::unordered_set<size_t>& non_matching_name_indices
+NormalizationMetadata reconcile_norm_metadata(
+        std::span<const OutputSchema> schemas, std::unordered_set<size_t>& non_matching_name_indices
 ) {
-    auto result = accumulate_norm_metadata(base, other, non_matching_name_indices);
-    // Apply accumulated fake positions to the output multi-index.
+    for (const auto& schema : schemas) {
+        schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
+                schema.norm_metadata_.has_experimental_arrow() || schema.norm_metadata_.has_series() ||
+                        schema.norm_metadata_.has_df(),
+                "Multi-symbol joins only supported with Arrow, Series, and DataFrames"
+        );
+    }
+    // A schema written with an empty index describes no index at all, so it has nothing to say about the
+    // combined one and would otherwise be rejected for disagreeing about whether the index is stored.
+    std::vector<const OutputSchema*> contributing;
+    contributing.reserve(schemas.size());
+    for (const auto& schema : schemas) {
+        if (schema.stream_descriptor().index().type() != IndexDescriptorImpl::Type::EMPTY) {
+            contributing.emplace_back(&schema);
+        }
+    }
+    if (contributing.empty()) {
+        for (const auto& schema : schemas) {
+            contributing.emplace_back(&schema);
+        }
+    }
+    auto result = contributing.front()->norm_metadata_;
+    for (auto it = std::next(contributing.begin()); it != contributing.end(); ++it) {
+        result = accumulate_norm_metadata(result, (*it)->norm_metadata_, non_matching_name_indices);
+    }
+    // Apply the accumulated fake positions to the output multi-index. Includes the result's own, so that a
+    // single input schema keeps the positions it arrived with.
     auto* common = result.has_series() ? result.mutable_series()->mutable_common()
                    : result.has_df()   ? result.mutable_df()->mutable_common()
                                        : nullptr;
@@ -453,25 +554,43 @@ NormalizationMetadata reconcile_merge_norm_metadata(
     return result;
 }
 
+NormalizationMetadata append_norm_metadata(std::span<const OutputSchema> schemas) {
+    auto result = schemas.front().norm_metadata_;
+    // The merge depends on the index type of the data being appended to, not of the combined result: an
+    // existing empty index means the new metadata replaces it outright.
+    auto index_type = schemas.front().stream_descriptor().index().type();
+    for (const auto& schema : schemas.subspan(1)) {
+        result = append_merge_norm_metadata(result, schema.norm_metadata_, index_type);
+        if (index_type == IndexDescriptorImpl::Type::EMPTY) {
+            index_type = schema.stream_descriptor().index().type();
+        }
+    }
+    return result;
+}
+
 } // namespace
 
-OutputSchema combine_schema(const OutputSchema& base, const OutputSchema& other, const SchemaCombineOptions& options) {
-    const auto& base_desc = base.stream_descriptor();
-    const auto& other_desc = other.stream_descriptor();
-    const bool allow_empty_defer = options.name_mismatch == RequiredNameMismatchPolicy::Raise;
-    const auto index_desc = combine_index_descriptor(base_desc.index(), other_desc.index(), allow_empty_defer);
+OutputSchema combine_schema(std::span<const OutputSchema> schemas, const SchemaCombineOptions& options) {
+    util::check(!schemas.empty(), "Cannot combine an empty list of schemas");
+    const auto index_desc = combine_index_descriptors(schemas);
 
     StreamDescriptor out{StreamId{}, index_desc};
-    const auto required_fields = required_fields_count(base_desc, base.norm_metadata_);
-    auto non_matching_name_indices = add_required_fields(out, base_desc, other_desc, required_fields, options);
-    add_data_columns(out, base_desc, other_desc, required_fields, options);
-
-    NormalizationMetadata norm;
-    if (options.name_mismatch == RequiredNameMismatchPolicy::ReconcileToFake) {
-        norm = reconcile_merge_norm_metadata(base.norm_metadata_, other.norm_metadata_, non_matching_name_indices);
-    } else {
-        norm = append_merge_norm_metadata(base.norm_metadata_, other.norm_metadata_, index_desc.type());
+    // Each schema declares how many of its leading fields are index (and Series value) fields. A schema
+    // written with an empty index has none, so the output's count comes from those that do.
+    std::vector<uint32_t> schema_required_fields;
+    schema_required_fields.reserve(schemas.size());
+    uint32_t required_fields = 0;
+    for (const auto& schema : schemas) {
+        schema_required_fields.emplace_back(required_fields_count(schema.stream_descriptor(), schema.norm_metadata_));
+        required_fields = std::max(required_fields, schema_required_fields.back());
     }
+    auto non_matching_name_indices =
+            add_required_fields(out, schemas, schema_required_fields, required_fields, options);
+    add_data_columns(out, schemas, schema_required_fields, options);
+
+    auto norm = options.name_mismatch == RequiredNameMismatchPolicy::ReconcileToFake
+                        ? reconcile_norm_metadata(schemas, non_matching_name_indices)
+                        : append_norm_metadata(schemas);
     return OutputSchema{std::move(out), std::move(norm)};
 }
 

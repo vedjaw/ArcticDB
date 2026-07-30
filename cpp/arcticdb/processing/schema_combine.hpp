@@ -10,19 +10,26 @@
 
 #include <arcticdb/entity/stream_descriptor.hpp>
 
+#include <span>
+
 namespace arcticdb {
 
-// How a column present in one schema but missing from the other is treated.
-//   Raise - the two schemas must carry the same non-index columns (static append/update).
-//   Drop  - keep only the columns present in both (concat inner join).
+// How a column present in some schemas but missing from others is treated.
+//   Raise - every schema must carry the same non-index columns (static append/update).
+//   Drop  - keep only the columns present in all of them (concat inner join).
 //   Keep  - keep the union of columns (dynamic append/update, concat outer join).
 enum class MissingColumnPolicy { Raise, Drop, Keep };
 
-// How the type of a column present in both schemas is reconciled.
-//   Static  - promote empty->concrete and fixed->dynamic string, otherwise the types must be
-//             trivially compatible or the combine raises.
-//   Dynamic - promote to any common type via has_valid_common_type, raising only if none exists.
-enum class TypePromotionPolicy { Static, Dynamic };
+// How the type of a column present in more than one schema is reconciled.
+//   Static         - promote empty->concrete and fixed->dynamic string, otherwise the types must be
+//                    trivially compatible or the combine raises.
+//   Dynamic        - promote to a type that represents both exactly (has_valid_common_type), raising if
+//                    there is none.
+//   MostPermissive - as Dynamic, but fall back to float64 when no exact common type exists
+//                    (promotable_type), so mixed-signedness 64-bit ints combine instead of raising.
+//                    Applies to data columns only: required fields always use Dynamic, because index
+//                    levels and the Series value column must preserve their values exactly.
+enum class TypePromotionPolicy { Static, Dynamic, MostPermissive };
 
 // How a mismatch in the names of the required (index / Series value) fields is treated.
 //   Raise           - the required field names must match (append/update).
@@ -47,15 +54,14 @@ inline SchemaCombineOptions append_or_update_options(bool dynamic_schema) {
 enum class JoinType : uint8_t { OUTER, INNER };
 
 inline SchemaCombineOptions concat_options(JoinType join_type) {
-    if (join_type == JoinType::OUTER) {
-        return {MissingColumnPolicy::Keep, TypePromotionPolicy::Dynamic, RequiredNameMismatchPolicy::ReconcileToFake};
-    }
-    return {MissingColumnPolicy::Drop, TypePromotionPolicy::Dynamic, RequiredNameMismatchPolicy::ReconcileToFake};
+    const auto missing_column = join_type == JoinType::OUTER ? MissingColumnPolicy::Keep : MissingColumnPolicy::Drop;
+    return {missing_column, TypePromotionPolicy::MostPermissive, RequiredNameMismatchPolicy::ReconcileToFake};
 }
 
-// Combine two schemas into one. Resolves differences according to SchemaCombineOptions.
-entity::OutputSchema combine_schema(
-        const entity::OutputSchema& base, const entity::OutputSchema& other, const SchemaCombineOptions& options
-);
+// Combine schemas into one. Resolves differences according to SchemaCombineOptions. The first schema is the
+// base: its column order leads the output, and for append/update it is the existing symbol's schema.
+// Takes all the schemas at once rather than folding pairwise because an inner join cannot decide whether two
+// incompatible types matter until it knows which columns survive into the output.
+entity::OutputSchema combine_schema(std::span<const entity::OutputSchema> schemas, const SchemaCombineOptions& options);
 
 } // namespace arcticdb
