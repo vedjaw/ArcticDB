@@ -1300,6 +1300,14 @@ VersionedItem LocalVersionedEngine::compact_data_internal(
             .get();
 }
 
+std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_compact_data_internal(
+        ARCTICDB_UNUSED const std::vector<StreamId>& stream_ids,
+        ARCTICDB_UNUSED std::optional<uint64_t> rows_per_segment, ARCTICDB_UNUSED bool prune_previous_versions,
+        ARCTICDB_UNUSED bool throw_on_error
+) {
+    return {};
+}
+
 bool LocalVersionedEngine::is_symbol_fragmented(const StreamId& stream_id, std::optional<size_t> segment_size) {
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     auto pre_defragmentation_info = get_pre_defragmentation_info(
