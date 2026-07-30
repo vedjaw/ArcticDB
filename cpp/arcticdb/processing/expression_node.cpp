@@ -286,11 +286,11 @@ std::variant<BitSetTag, DataType> ExpressionNode::compute(
                     }
                 } else {
                     user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
-                            "In query '{}': {} is not supported for {} of type {}.",
-                            label_,
+                            "Cannot perform unary operation {}({}) ({}) in query '{}'",
                             operation_type_,
                             operation.left_->label_,
-                            type_info::data_type
+                            type_info::data_type,
+                            label_
                     );
                 }
             });
@@ -399,14 +399,24 @@ std::variant<BitSetTag, DataType> ExpressionNode::compute(
                     } else if constexpr (is_time_numeric_mismatch(
                                                  left_type_info::data_type, right_type_info::data_type
                                          )) {
-                        raise_time_numeric_mismatch(
-                                label_,
-                                operation.left_->label_,
-                                left_type_info::data_type,
-                                operation.right_->label_,
-                                right_type_info::data_type,
-                                MixedTimeNumericOp::ARITHMETIC
-                        );
+                        // Addition is commutative so the integer may be on either side, but subtraction needs the
+                        // timestamp on the left, as subtracting a timestamp from an integer is not a timestamp
+                        const bool offset_arithmetic =
+                                is_time_offset_pair(left_type_info::data_type, right_type_info::data_type) &&
+                                (operation_type_ == OperationType::ADD ||
+                                 (operation_type_ == OperationType::SUB && is_time_type(left_type_info::data_type)));
+                        if (offset_arithmetic) {
+                            res = DataType::NANOSECONDS_UTC64;
+                        } else {
+                            raise_time_numeric_mismatch(
+                                    label_,
+                                    operation.left_->label_,
+                                    left_type_info::data_type,
+                                    operation.right_->label_,
+                                    right_type_info::data_type,
+                                    MixedTimeNumericOp::ARITHMETIC
+                            );
+                        }
                     } else {
                         user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                                 "Unexpected data types {} {} input to {}",

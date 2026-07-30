@@ -287,6 +287,13 @@ constexpr bool numeric_types_compatible(DataType a, DataType b) {
     return is_numeric_or_time_type(a) && is_numeric_or_time_type(b) && !is_time_numeric_mismatch(a, b);
 }
 
+// There is no duration type, so a timedelta reaches the processing pipeline as a plain integer and cannot be told
+// apart from one. Adding or subtracting an integer from a timestamp is therefore permitted and treated as a
+// nanosecond offset. Restricted to integers so that the result is always representable as a timestamp.
+constexpr bool is_time_offset_pair(DataType a, DataType b) {
+    return (is_time_type(a) && is_integer_type(b)) || (is_integer_type(a) && is_time_type(b));
+}
+
 static_assert(slice_value_type(DataType::UINT16) == ValueType(1));
 static_assert(get_type_size(DataType::UINT32) == 4);
 static_assert(get_type_size(DataType::UINT64) == 8);
@@ -301,6 +308,11 @@ static_assert(numeric_types_compatible(DataType::NANOSECONDS_UTC64, DataType::NA
 static_assert(numeric_types_compatible(DataType::INT64, DataType::FLOAT32));
 static_assert(!numeric_types_compatible(DataType::NANOSECONDS_UTC64, DataType::INT64));
 static_assert(!numeric_types_compatible(DataType::EMPTYVAL, DataType::INT64));
+static_assert(is_time_offset_pair(DataType::NANOSECONDS_UTC64, DataType::INT64));
+static_assert(is_time_offset_pair(DataType::UINT8, DataType::NANOSECONDS_UTC64));
+static_assert(!is_time_offset_pair(DataType::NANOSECONDS_UTC64, DataType::FLOAT64));
+static_assert(!is_time_offset_pair(DataType::NANOSECONDS_UTC64, DataType::NANOSECONDS_UTC64));
+static_assert(!is_time_offset_pair(DataType::INT64, DataType::INT64));
 
 constexpr ValueType get_value_type(char specifier) noexcept {
     switch (specifier) {

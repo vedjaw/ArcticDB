@@ -386,12 +386,15 @@ def value_list_from_args(*args):
     array_list = []
     value_set = set()
     contains_integer = False
+    all_time_types = True
     if len(collection) > 0:
         for value in collection:
             if value not in value_set:
                 value_set.add(value)
                 if isinstance(value, supported_time_types):
                     value = nanoseconds_from_utc(value)
+                else:
+                    all_time_types = False
                 elem = np.array([value]) if isinstance(value, (int, np.integer)) else np.full(1, value, dtype=None)
                 array_list.append(elem)
                 contains_integer = contains_integer or isinstance(value, (int, np.integer))
@@ -402,6 +405,9 @@ def value_list_from_args(*args):
             value_list = value_list.astype(np.float32)
         elif value_list.dtype.kind == "U":
             value_list = value_list.tolist()
+        elif all_time_types and value_list.dtype == np.int64:
+            # Carry the time type through to the ValueSet, so that mixing it with a numeric column is rejected
+            value_list = value_list.view("datetime64[ns]")
     else:
         # Return an empty list. This will call the string ctor for ValueSet, but also set a bool flag so that numeric
         # types also behave as expected
@@ -1282,6 +1288,9 @@ def visit_expression(expr):
                 return _ExpressionNode(_ColumnName(node.left))
             return _visit(node)
         elif isinstance(node, (np.ndarray, list)):
+            # "M" is numpy's dtype kind code for datetime64
+            if isinstance(node, np.ndarray) and node.dtype.kind == "M":
+                return _ExpressionNode(_ValueSet.from_nanoseconds(node.view("int64")))
             return _ExpressionNode(_ValueSet(node))
         elif isinstance(node, _RegexGeneric):
             return _ExpressionNode(node)
