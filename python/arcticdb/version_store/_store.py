@@ -4146,6 +4146,28 @@ class NativeVersionStore:
         cxx_versioned_item = self.version_store._compact_data(symbol, rows_per_segment, prune_previous_version)
         return self._convert_thin_cxx_item_to_python(cxx_versioned_item, None)
 
+    def batch_compact_data(
+        self,
+        symbols: List[str],
+        rows_per_segment: Optional[int] = None,
+        prune_previous_version: Optional[bool] = None,
+        throw_on_error: bool = True,
+    ) -> List[VersionedItem]:
+        check(
+            rows_per_segment is None or rows_per_segment > 0,
+            f"rows_per_segment must be >0, received {rows_per_segment}",
+        )
+        prune_previous_version = resolve_defaults(
+            "prune_previous_version",
+            self._lib_cfg.lib_desc.version.write_options,
+            global_default=False,
+            existing_value=prune_previous_version,
+        )
+        cxx_versioned_items = self.version_store._batch_compact_data(
+            symbols, rows_per_segment, prune_previous_version, throw_on_error
+        )
+        return self._convert_cxx_batch_results_to_python(cxx_versioned_items, len(cxx_versioned_items) * [None])
+
     def is_symbol_fragmented(self, symbol: str, segment_size: Optional[int] = None) -> bool:
         """
         This method has been deprecated and will be removed in a future release. Please use compact_data_explain_plan

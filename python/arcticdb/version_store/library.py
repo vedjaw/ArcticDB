@@ -48,6 +48,7 @@ import logging
 from arcticdb.version_store._normalization import normalize_metadata
 from arcticdb.version_store.admin_tools import AdminTools
 import arcticdb_ext as _ae
+from numpy.f2py.auxfuncs import throw_error
 
 logger = logging.getLogger(__name__)
 
@@ -1217,7 +1218,7 @@ class Library:
 
     @staticmethod
     def _raise_if_duplicate_symbols_in_batch(batch):
-        symbols = {p.symbol for p in batch}
+        symbols = {(p if isinstance(p, str) else p.symbol) for p in batch}
         if len(symbols) < len(batch):
             raise ArcticDuplicateSymbolsInBatchException
 
@@ -3323,6 +3324,15 @@ class Library:
         1
         """
         return self._nvs.compact_data(symbol, rows_per_segment, prune_previous_versions)
+
+    def compact_data_batch(
+        self,
+        symbols: List[str],
+        rows_per_segment: Optional[int] = None,
+        prune_previous_versions: bool = False,
+    ) -> List[Union[VersionedItem, DataError]]:
+        self._raise_if_duplicate_symbols_in_batch(symbols)
+        return self._nvs.compact_data_batch(symbols, rows_per_segment, prune_previous_versions, throw_on_error=False)
 
     def is_symbol_fragmented(self, symbol: str, segment_size: Optional[int] = None) -> bool:
         """
