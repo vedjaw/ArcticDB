@@ -102,10 +102,13 @@ more segments. This setting bounds how many of those units can be admitted into 
 are decoded and held in memory until processing on that unit finishes. Without this bound, if in-memory processing falls
 behind the read rate, decoded segments for the whole symbol can accumulate in memory.
 
-Defaults to `VersionStore.SegmentReadWindow` divided by the largest number of segments in a single processing unit, rounded
-up, floored at `VersionStore.NumCPUThreads`. Note that the window-based term scales with `NumIOThreads`, so it may not
-meaningfully reduce peak memory use on machines configured with large IO threadpools - set this explicitly to a small
-value (e.g. 8) to bound memory more aggressively, at some cost to wall time.
+Defaults to twice `VersionStore.SegmentReadWindow` divided by the largest number of segments in a single processing unit,
+rounded up, floored at `VersionStore.NumCPUThreads`. The factor of two keeps segments queued ahead of the read window, so
+reads are not gated on processing completing.
+
+Note that the window-based term scales with `NumIOThreads`, so on machines configured with large IO threadpools the
+default will not meaningfully reduce peak memory use - set this explicitly to a small value (e.g. 8) to bound memory
+aggressively, at a significant cost to wall time.
 
 Values:
 * A positive integer: the maximum number of processing units resident in memory at once.
@@ -114,8 +117,10 @@ Values:
 
 ### VersionStore.SegmentReadWindow
 
-Bounds how many segment reads can be submitted to the IO threadpool but not yet completed at any one time, across all
-operations that read data.
+Bounds how many segment reads can be submitted to the IO threadpool but not yet completed at any one time.
+
+Applies to the same operations as `VersionStore.NumProcessingUnitsLive`, that is `QueryBuilder` reads and manual column
+stats creation. A plain `read` with no `QueryBuilder` takes a different code path and is not affected by either setting.
 
 Defaults to `2 * VersionStore.NumIOThreads`.
 

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -58,10 +59,16 @@ void write_sliced_symbol(
 
 struct ResidencyGuard {
     ResidencyGuard() {
+        // A non-zero count here means a previous test leaked a counted segment past its own guard. Left unchecked, the
+        // stray release drives live_ negative and every upper-bound assertion below passes vacuously.
+        EXPECT_EQ(util::SegmentResidencyTracker::instance().live(), 0) << "counted segment leaked from an earlier test";
         util::SegmentResidencyTracker::instance().reset();
         util::SegmentResidencyTracker::instance().set_enabled(true);
     }
-    ~ResidencyGuard() { util::SegmentResidencyTracker::instance().set_enabled(false); }
+    ~ResidencyGuard() {
+        util::SegmentResidencyTracker::instance().set_enabled(false);
+        util::SegmentResidencyTracker::instance().reset();
+    }
 };
 
 // Runs create_column_stats with admission ceiling k and returns the peak number of resident segments.
@@ -150,7 +157,7 @@ namespace {
 // Builds num_units processing units of unit_size segments each.
 std::shared_ptr<version_store::ProcessingUnitAdmissionHandler> make_admission_handler(
         size_t num_units, size_t unit_size, size_t max_processing_units_in_flight, size_t read_window,
-        std::vector<int>& fire_count, std::vector<folly::Promise<pipelines::SegmentAndSlice>>& kept
+        std::vector<int>& fire_count, std::deque<folly::Promise<pipelines::SegmentAndSlice>>& kept
 ) {
     using namespace arcticdb::pipelines;
     std::vector<RangesAndKey> ranges;
@@ -183,7 +190,7 @@ TEST(ProcessingUnitAdmissionHandlerTest, FiresAtMostKUnitsThenAdvancesOnCompleti
     // Read window larger than all work, so the residency budget is the only limiter
     const size_t read_window = num_units * unit_size;
     std::vector<int> fire_count;
-    std::vector<folly::Promise<pipelines::SegmentAndSlice>> kept;
+    std::deque<folly::Promise<pipelines::SegmentAndSlice>> kept;
     auto admission = make_admission_handler(num_units, unit_size, k, read_window, fire_count, kept);
 
     admission->admit_initial_processing_units();
@@ -219,7 +226,7 @@ TEST(ProcessingUnitAdmissionHandlerTest, SharedSegmentFiredOnce) {
     std::vector<std::vector<size_t>> units{{0, 1}, {1, 2}}; // segment 1 shared
 
     std::vector<int> fire_count(3, 0);
-    std::vector<folly::Promise<SegmentAndSlice>> kept;
+    std::deque<folly::Promise<SegmentAndSlice>> kept;
     version_store::SegmentReader reader = [&fire_count, &kept](RangesAndKey&& rk) {
         ++fire_count.at(rk.row_range().first);
         kept.emplace_back();
@@ -250,8 +257,9 @@ TEST(ProcessingUnitAdmissionHandlerTest, ReadWindowLimitsInFlightReads) {
     const size_t read_window = 3;
 
     std::vector<int> fire_count;
-    std::vector<folly::Promise<SegmentAndSlice>> kept;
-    kept.reserve(total_segments);
+    // setValue below holds a reference into this deque while its continuation dispatches the next read, which appends
+    // here. A vector would reallocate under that reference; a deque never invalidates references to existing elements.
+    std::deque<folly::Promise<SegmentAndSlice>> kept;
     auto admission = make_admission_handler(num_units, unit_size, k, read_window, fire_count, kept);
 
     auto total_fired = [&fire_count]() {
@@ -608,15 +616,18 @@ struct ScopedThreadCounts {
 TEST(MaxResidentProcessingUnits, FloorsAtCpuThreadCountForWideUnits) {
     ScopedThreadCounts threads{/*cpu=*/4, /*io=*/2};
     const std::vector<std::vector<size_t>> wide_units{{0, 1, 2, 3, 4, 5, 6, 7}}; // max_unit_size = 8
-    // read_window = 2*2 = 4; ceil(4 / 8) = 1, floored to cpu_thread_count = 4
+    // read_window = 2*2 = 4; 2 * ceil(4 / 8) = 2, floored to cpu_thread_count = 4
     EXPECT_EQ(version_store::max_resident_processing_units(wide_units), 4u);
 }
 
-TEST(MaxResidentProcessingUnits, DefaultsToReadWindowForNarrowUnits) {
+// For single-segment units the budget must exceed the read window, so segments stay queued ahead of it and read
+// completion keeps dispatching without waiting on a processing unit to finish.
+TEST(MaxResidentProcessingUnits, ExceedsReadWindowForNarrowUnits) {
     ScopedThreadCounts threads{/*cpu=*/2, /*io=*/8};
     const std::vector<std::vector<size_t>> narrow_units{{0}, {1}, {2}}; // max_unit_size = 1
-    // read_window = 2*8 = 16; ceil(16 / 1) = 16, cpu_thread_count = 2 does not bind
-    EXPECT_EQ(version_store::max_resident_processing_units(narrow_units), 16u);
+    // read_window = 2*8 = 16; 2 * ceil(16 / 1) = 32, cpu_thread_count = 2 does not bind
+    EXPECT_EQ(version_store::max_resident_processing_units(narrow_units), 32u);
+    EXPECT_GT(version_store::max_resident_processing_units(narrow_units), version_store::segment_read_window());
 }
 
 // An explicit config override takes precedence over the default.
