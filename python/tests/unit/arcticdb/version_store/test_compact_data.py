@@ -246,7 +246,7 @@ def test_compact_data_maintain_metadata(lmdb_version_store_v1, batch):
     metadata = {"hello": "world"}
     lib.append(sym, df, metadata=metadata)
     assert lib.read_metadata(sym).metadata == metadata
-    lib.batch_compact_data(sym) if batch else lib.compact_data(sym)
+    lib.batch_compact_data([sym]) if batch else lib.compact_data(sym)
     assert len(lib.read_index(sym)) == 1
     assert lib.read_metadata(sym).metadata == metadata
 

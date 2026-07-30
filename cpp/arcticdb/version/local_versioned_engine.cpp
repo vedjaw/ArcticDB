@@ -1305,7 +1305,31 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
         ARCTICDB_UNUSED std::optional<uint64_t> rows_per_segment, ARCTICDB_UNUSED bool prune_previous_versions,
         ARCTICDB_UNUSED bool throw_on_error
 ) {
-    return {};
+    ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: batch_compact_data");
+    py::gil_scoped_release release_gil;
+    auto update_info_futs =
+            batch_get_next_version_id_and_optionally_latest_undeleted_version_async(store(), version_map(), stream_ids);
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            stream_ids.size() == update_info_futs.size(), "stream_ids and update_info_futs must be of the same size"
+    );
+    std::vector<folly::Future<VersionedItem>> version_futures;
+    auto resolved_rows_per_segment = rows_per_segment.value_or(write_options_.segment_row_size);
+    for (auto&& update_info_fut : update_info_futs) {
+        version_futures.push_back(
+                std::move(update_info_fut)
+                        .thenValueInline(
+                                [this, resolved_rows_per_segment, prune_previous_versions](UpdateInfo&& update_info) {
+                                    return async_compact_data_internal(
+                                            std::move(update_info), resolved_rows_per_segment, prune_previous_versions
+                                    );
+                                }
+                        )
+        );
+    }
+    auto compacted_versions = folly::collectAll(version_futures).get();
+    TransformBatchResultsFlags flags;
+    flags.throw_on_error_ = throw_on_error;
+    return transform_batch_items_or_throw(std::move(compacted_versions), stream_ids, flags);
 }
 
 bool LocalVersionedEngine::is_symbol_fragmented(const StreamId& stream_id, std::optional<size_t> segment_size) {
@@ -2005,7 +2029,7 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
     TransformBatchResultsFlags flags;
     flags.throw_on_error_ = throw_on_error;
     // Missing index keys raise NoDataFoundException on compact_data path, but KeyNotFoundException on non-compact path
-    // Setting this flag makes the exception bubbed up to the user the same in both cases
+    // Setting this flag makes the exception bubbled up to the user the same in both cases
     flags.convert_no_data_found_to_key_not_found_ = append_options.compact_data;
     return transform_batch_items_or_throw(std::move(append_versions), stream_ids, flags);
 }
